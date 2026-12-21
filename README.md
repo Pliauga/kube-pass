@@ -2,9 +2,9 @@
 
 > **Status:** Architecture Complete (Phase 0 bootstrap pending) | **License:** Apache-2.0
 
-A portfolio-grade, laptop-runnable **"platform in a repo"** on Kubernetes built around a **custom Go operator** (`platform.example.dev/v1alpha1`, kind `App`). Declare an application in ~20 lines of YAML; the operator reconciles a hardened Deployment, Service, Envoy Gateway `HTTPRoute`, HPA, NetworkPolicy, `ServiceMonitor`, and `PodDisruptionBudget` — wired into Argo CD GitOps, Kyverno policy-as-code, Prometheus/Grafana/Tempo observability, and a signed supply-chain CI pipeline.
+A portfolio-grade, laptop-runnable **"platform in a repo"** on Kubernetes built around a **custom Go operator** (`platform.pliauga.dev/v1alpha1`, kind `App`). Declare an application in ~20 lines of YAML; the operator reconciles a hardened Deployment, Service, Envoy Gateway `HTTPRoute`, HPA, NetworkPolicy, `ServiceMonitor`, and `PodDisruptionBudget` — wired into Argo CD GitOps, Kyverno policy-as-code, Prometheus/Grafana/Tempo observability, and a signed supply-chain CI pipeline.
 
-*Replace placeholder `platform.example.dev` and `ghcr.io/<owner>/...` with your GitHub handle in Phase 0.*
+*GitHub owner: `Pliauga` (lowercase `pliauga` used in GHCR `ghcr.io/pliauga/...` and DNS-1123 API group `platform.pliauga.dev`).*
 
 ## Architecture at a Glance
 
@@ -47,7 +47,7 @@ See the full architecture specification in [`docs/architecture.md`](./docs/archi
 Prerequisites: Docker (8–10 GB RAM allocated on a 16 GB laptop), `kind`, `kubectl`, `helm`.
 
 ```bash
-git clone https://github.com/<owner>/kube-paas.git
+git clone https://github.com/Pliauga/kube-paas.git
 cd kube-paas
 make up     # create 3-node kind cluster, bootstrap Argo CD + Envoy Gateway + Kyverno + monitoring + operator
 make demo   # wait for App/hello Ready, curl --resolve hello.local:80:127.0.0.1 http://hello.local/

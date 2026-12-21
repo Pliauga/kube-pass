@@ -10,7 +10,7 @@
 
 ## Decision
 
-Build a custom Go Kubernetes operator (`kubebuilder` / `controller-runtime`) owning the `platform.example.dev/v1alpha1` `App` CRD and all child resources. Use Helm **only** to install third-party upstream platform components (`envoy-gateway`, `argo-cd`, `kyverno`, `kube-prometheus-stack`, `tempo`, `opentelemetry-collector`).
+Build a custom Go Kubernetes operator (`kubebuilder` / `controller-runtime`) owning the `platform.pliauga.dev/v1alpha1` `App` CRD and all child resources. Use Helm **only** to install third-party upstream platform components (`envoy-gateway`, `argo-cd`, `kyverno`, `kube-prometheus-stack`, `tempo`, `opentelemetry-collector`).
 
 ## Alternatives Considered
 

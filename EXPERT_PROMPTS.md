@@ -73,8 +73,8 @@ DISPATCH: Phase <N> | Role: <EXPERT-ROLE> | Slug: kube-paas
 Fill every `<...>` and copy exact enumerated file paths into items 1, 2, and 5 of the envelope.
 
 ### Phase 1: `OPERATOR-ENGINEER` (Operator MVP)
-* **Objective:** Implement the `App` CRD (`platform.example.dev/v1alpha1`) with CEL `XValidation` rules, pure `ApplyDefaults`, Deployment + Service + NetworkPolicy builders (with non-root read-only FS SecurityContext defaults), status subresource (`Ready`, `Progressing`, `Degraded`, `observedGeneration`), unit tests, and `envtest` suite.
-* **Scope:** `operator/api/v1alpha1/app_types.go`, `operator/api/v1alpha1/groupversion_info.go`, `operator/api/v1alpha1/zz_generated.deepcopy.go`, `operator/internal/controller/app_controller.go`, `operator/internal/controller/builders.go`, `operator/internal/controller/defaults.go`, `operator/internal/controller/status.go`, `operator/internal/controller/app_controller_test.go`, `operator/internal/controller/builders_test.go`, `operator/config/crd/bases/platform.example.dev_apps.yaml`, `operator/config/rbac/role.yaml`, `Makefile`. Needs `A3` + `A5`.
+* **Objective:** Implement the `App` CRD (`platform.pliauga.dev/v1alpha1`) with CEL `XValidation` rules, pure `ApplyDefaults`, Deployment + Service + NetworkPolicy builders (with non-root read-only FS SecurityContext defaults), status subresource (`Ready`, `Progressing`, `Degraded`, `observedGeneration`), unit tests, and `envtest` suite.
+* **Scope:** `operator/api/v1alpha1/app_types.go`, `operator/api/v1alpha1/groupversion_info.go`, `operator/api/v1alpha1/zz_generated.deepcopy.go`, `operator/internal/controller/app_controller.go`, `operator/internal/controller/builders.go`, `operator/internal/controller/defaults.go`, `operator/internal/controller/status.go`, `operator/internal/controller/app_controller_test.go`, `operator/internal/controller/builders_test.go`, `operator/config/crd/bases/platform.pliauga.dev_apps.yaml`, `operator/config/rbac/role.yaml`, `Makefile`. Needs `A3` + `A5`.
 * **Rules:** Follow `docs/architecture.md` §2–§3 and ADR-0009 (no default webhook). Enforce least-privilege RBAC (§3.7).
 * **Gate:** `make contract-1`
 

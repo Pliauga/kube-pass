@@ -27,7 +27,7 @@ Gate rules (`AGENTS.md §1 Integrity`):
 
 ## Contract 1: P1 `OPERATOR-ENGINEER` (+ parallel `APP-ENGINEER`) -> P2
 
-* **Objective:** `App` CRD (`platform.example.dev/v1alpha1`) with CEL `XValidation` rules, `ApplyDefaults`, Deployment + Service + NetworkPolicy builders, status subresource, unit tests, and `envtest` integration suite green.
+* **Objective:** `App` CRD (`platform.pliauga.dev/v1alpha1`) with CEL `XValidation` rules, `ApplyDefaults`, Deployment + Service + NetworkPolicy builders, status subresource, unit tests, and `envtest` integration suite green.
 * **Exact Scope (operator, enumerate generated files explicitly at dispatch):**
   - `operator/api/v1alpha1/app_types.go`
   - `operator/api/v1alpha1/groupversion_info.go`
@@ -38,7 +38,7 @@ Gate rules (`AGENTS.md §1 Integrity`):
   - `operator/internal/controller/status.go`
   - `operator/internal/controller/app_controller_test.go`
   - `operator/internal/controller/builders_test.go`
-  - `operator/config/crd/bases/platform.example.dev_apps.yaml`
+  - `operator/config/crd/bases/platform.pliauga.dev_apps.yaml`
   - `operator/config/rbac/role.yaml`
   - `Makefile` *(serialized; never edited in parallel with P1b)*
 * **Exact Scope (parallel P1b `sample-app/`):**
@@ -50,7 +50,7 @@ Gate rules (`AGENTS.md §1 Integrity`):
   ```bash
   go -C operator vet ./... && \
   go -C operator test -count=1 -race -coverprofile=cover.out ./api/... ./internal/controller/... && \
-  test -s operator/config/crd/bases/platform.example.dev_apps.yaml && \
+  test -s operator/config/crd/bases/platform.pliauga.dev_apps.yaml && \
   go -C sample-app test -count=1 ./...
   ```
   Verify `cover.out` reports executed tests > 0 and record exact coverage percentage verbatim in Verification.

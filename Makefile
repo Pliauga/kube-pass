@@ -1,0 +1,62 @@
+OWNER        ?= Pliauga
+OWNER_LC     ?= pliauga
+REGISTRY     ?= ghcr.io/$(OWNER_LC)
+API_GROUP    ?= platform.$(OWNER_LC).dev
+CLUSTER_NAME ?= kube-paas
+HTTP_PORT    ?= 80
+HTTPS_PORT   ?= 443
+
+.PHONY: help contract-0 contract-1 contract-1b lint test verify-fast verify up down demo
+
+help:
+	@echo "kube-paas targets:"
+	@echo "  contract-0   Check Phase 0 scaffold files"
+	@echo "  contract-1   Vet, test (race + envtest), and verify operator CRD"
+	@echo "  contract-1b  Vet, test (race), and build sample-app"
+	@echo "  lint         Run linters on implemented Go modules"
+	@echo "  test         Run tests on implemented Go modules"
+	@echo "  verify-fast  Run fast offline verification checks"
+	@echo "  verify       Run all configured verification checks"
+	@echo "  up           Create the local kind cluster"
+	@echo "  down         Delete the local kind cluster"
+	@echo "  demo         Run the end-to-end demo check (Phase 3+)"
+
+contract-0:
+	test -s Makefile
+	test -s hack/kind-config.yaml
+	test -s hack/scripts/check_coverage.sh
+	test -s DECISIONS.md
+	test -s docs/architecture.md
+
+contract-1:
+	go -C operator vet ./...
+	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -coverprofile=cover.out ./internal/controller/...
+	hack/scripts/check_coverage.sh operator/cover.out 80
+	test -s operator/config/crd/bases/platform.pliauga.dev_apps.yaml
+
+contract-1b:
+	go -C sample-app vet ./...
+	go -C sample-app test -count=1 -race -cover ./...
+	go -C sample-app build ./...
+
+lint:
+	cd sample-app && golangci-lint run ./...
+	cd operator && golangci-lint run ./...
+
+test:
+	go -C sample-app test -count=1 -race -cover ./...
+	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -cover ./api/... ./internal/controller/...
+
+verify-fast: contract-0 contract-1b contract-1 lint
+
+verify: verify-fast
+
+up:
+	kind create cluster --name $(CLUSTER_NAME) --config hack/kind-config.yaml
+
+down:
+	kind delete cluster --name $(CLUSTER_NAME)
+
+demo:
+	@echo "demo script not implemented yet (scheduled for Phase 3)"
+	@exit 1

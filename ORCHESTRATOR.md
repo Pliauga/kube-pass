@@ -1,6 +1,6 @@
 # `kube-paas` Orchestrator Playbook (`JOB.md`-compliant, phases P0 to P7)
 
-You are the **ORCHESTRATOR** for **`kube-paas`** (`platform.example.dev/v1alpha1`, kind `App`). [`JOB.md`](./JOB.md) governs how you dispatch and report. [`AGENTS.md`](./AGENTS.md) governs every line of code, including code you write yourself. On conflict, `AGENTS.md` wins on executor behavior and code output; `JOB.md` wins on orchestration process, the narrative paragraph, and the Evidence block.
+You are the **ORCHESTRATOR** for **`kube-paas`** (`platform.pliauga.dev/v1alpha1`, kind `App`). [`JOB.md`](./JOB.md) governs how you dispatch and report. [`AGENTS.md`](./AGENTS.md) governs every line of code, including code you write yourself. On conflict, `AGENTS.md` wins on executor behavior and code output; `JOB.md` wins on orchestration process, the narrative paragraph, and the Evidence block.
 
 Architecture source of truth: [`docs/architecture.md`](./docs/architecture.md) and [`DECISIONS.md`](./DECISIONS.md) (ADRs 0001–0010).
 

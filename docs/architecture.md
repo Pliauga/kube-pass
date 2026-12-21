@@ -2,14 +2,14 @@
 
 > **Status:** Draft v1 (derived from [kube-paas-project-brief.md](../kube-paas-project-brief.md))
 > **License:** Apache-2.0
-> **Placeholder notice:** `platform.example.dev` and `ghcr.io/<owner>/...` are placeholders. Replace `<owner>` and the API group during Phase 0 via the single-source config variables in `Makefile` (`OWNER`, `REGISTRY`, `API_GROUP`) before committing public manifests.
+> **Owner / API group:** GitHub owner `Pliauga`; OCI registry `ghcr.io/pliauga/...` (lowercase required by OCI/GHCR); API group `platform.pliauga.dev` (DNS-1123 lowercase). Keep these centralized in `Makefile` (`OWNER`, `REGISTRY`, `API_GROUP`).
 > **Version notice:** Tool and chart versions are intentionally unpinned in this design doc and MUST be verified against live registries and deprecation notices during Phase 0 (`AGENTS.md` / Brief §9) rather than copied from memory.
 
 ---
 
 ## 1. System Overview & Diagrams
 
-`kube-paas` is a single-repo, laptop-runnable Kubernetes platform centred on a Go **custom `App` operator** built with `kubebuilder` / `controller-runtime`. Developers declare a compact `App` custom resource (`platform.example.dev/v1alpha1`); the operator reconciles the workload, networking, autoscaling, disruption budget, network isolation, and telemetry scraping configuration, while Argo CD, Kyverno, Envoy Gateway, Prometheus/Grafana, OpenTelemetry Collector, and Tempo supply the surrounding platform layers.
+`kube-paas` is a single-repo, laptop-runnable Kubernetes platform centred on a Go **custom `App` operator** built with `kubebuilder` / `controller-runtime`. Developers declare a compact `App` custom resource (`platform.pliauga.dev/v1alpha1`); the operator reconciles the workload, networking, autoscaling, disruption budget, network isolation, and telemetry scraping configuration, while Argo CD, Kyverno, Envoy Gateway, Prometheus/Grafana, OpenTelemetry Collector, and Tempo supply the surrounding platform layers.
 
 ### 1.1 Component Architecture
 
@@ -33,7 +33,7 @@ flowchart TB
         end
 
         subgraph AppNS["App Namespaces (dev / prod)"]
-            CR["App CR (platform.example.dev/v1alpha1)"]
+            CR["App CR (platform.pliauga.dev/v1alpha1)"]
             DEP["Deployment + PodDisruptionBudget"]
             SVC["Service"]
             HR["HTTPRoute (Gateway API)"]
@@ -112,12 +112,12 @@ sequenceDiagram
     participant Child as Owned Resources (7 types)
     participant Kyv as PolicyReport (Optional)
 
-    User->>API: Apply App CR (platform.example.dev/v1alpha1)
+    User->>API: Apply App CR (platform.pliauga.dev/v1alpha1)
     API->>API: OpenAPI + CEL XValidation (no webhook required)
     API-->>Op: Enqueue reconcile request (namespace/name)
     Op->>API: Fetch App CR
     alt DeletionTimestamp is zero
-        Op->>API: Ensure finalizer platform.example.dev/finalizer
+        Op->>API: Ensure finalizer platform.pliauga.dev/finalizer
         Op->>Op: ApplyDefaults(app.Spec) (pure in-memory, idempotent)
         Op->>Child: Reconcile Deployment, Service, NetworkPolicy
         Op->>Child: Conditionally reconcile HTTPRoute, HPA, ServiceMonitor, PDB
@@ -136,9 +136,9 @@ sequenceDiagram
 
 ## 2. Finalised CRD Schema & Status Model
 
-Group: `platform.example.dev` | Version: `v1alpha1` | Kind: `App` | Scope: `Namespaced` | Short names: `kapp`, `kapps` (avoids colliding with built-in `apps` API group name).
+Group: `platform.pliauga.dev` | Version: `v1alpha1` | Kind: `App` | Scope: `Namespaced` | Short names: `kapp`, `kapps` (avoids colliding with built-in `apps` API group name).
 
-> **Note:** Exact Go types live in `operator/api/v1alpha1/app_types.go`. Kubebuilder markers generate `operator/config/crd/bases/platform.example.dev_apps.yaml`.
+> **Note:** Exact Go types live in `operator/api/v1alpha1/app_types.go`. Kubebuilder markers generate `operator/config/crd/bases/platform.pliauga.dev_apps.yaml`.
 
 ### 2.1 Spec Schema (`AppSpec`)
 
@@ -226,13 +226,13 @@ status:
 ### 2.4 Example `App` Manifest
 
 ```yaml
-apiVersion: platform.example.dev/v1alpha1
+apiVersion: platform.pliauga.dev/v1alpha1
 kind: App
 metadata:
   name: hello
   namespace: dev
 spec:
-  image: ghcr.io/<owner>/sample-app:0.1.0
+  image: ghcr.io/pliauga/sample-app:0.1.0
   port: 8080
   owner: platform-team
   autoscaling:
@@ -265,8 +265,8 @@ AppReconciler.Reconcile(ctx, req)
             a. Emit Kubernetes Normal Event ("Deprovisioning", reason + resource count).
             b. Increment kube_paas_app_deprovisions_total{namespace=...}.
             c. Delete any cluster-scoped/external annotations recorded (if present).
-            d. Remove finalizer platform.example.dev/finalizer and return.
-  5. Ensure finalizer platform.example.dev/finalizer is present (patch & requeue if added).
+            d. Remove finalizer platform.pliauga.dev/finalizer and return.
+  5. Ensure finalizer platform.pliauga.dev/finalizer is present (patch & requeue if added).
   6. Compute effectiveSpec := ApplyDefaults(app.Spec) (pure function; never mutates stored spec).
   7. Run ordered pure builders -> desired objects:
        a. Deployment (always) — non-root UID 65532, readOnlyRootFilesystem: true,
@@ -343,16 +343,16 @@ flowchart LR
   - Default `controller-runtime` metrics: `controller_runtime_reconcile_total`, `controller_runtime_reconcile_errors_total`, `controller_runtime_reconcile_time_seconds`, `workqueue_depth`, `workqueue_retries_total`.
   - Custom metrics: `kube_paas_app_info{namespace,app,owner,cost_tier}`, `kube_paas_app_ready{namespace,app}`, `kube_paas_app_deprovisions_total{namespace}`, `kube_paas_reconcile_duration_seconds{phase}`, `kube_paas_app_requested_cpu_cores{namespace,app,owner}` (stretch #1), `kube_paas_app_requested_memory_bytes{namespace,app,owner}` (stretch #1).
 - **Health probes:** `/healthz` (liveness) and `/readyz` (readiness) on `:8081`.
-- **Leader election:** Enabled via `--leader-elect` using Lease `platform.example.dev` (`LeaseDuration=15s`, `RenewDeadline=10s`, `RetryPeriod=2s`).
+- **Leader election:** Enabled via `--leader-elect` using Lease `platform.pliauga.dev` (`LeaseDuration=15s`, `RenewDeadline=10s`, `RetryPeriod=2s`).
 - **Structured logging:** `zap` JSON logs in-cluster (`--zap-encoder=json`), console logs locally; every reconcile log carries `app`, `namespace`, `generation`, and `reconcile_id`.
 
 ### 3.7 Operator RBAC (Least Privilege)
 
 | API Group | Resources | Verbs | Reason |
 | :--- | :--- | :--- | :--- |
-| `platform.example.dev` | `apps` | `get, list, watch, create, update, patch, delete` | Core CR lifecycle & finalizer |
-| `platform.example.dev` | `apps/status` | `get, update, patch` | Status subresource |
-| `platform.example.dev` | `apps/finalizers` | `update` | Finalizer management |
+| `platform.pliauga.dev` | `apps` | `get, list, watch, create, update, patch, delete` | Core CR lifecycle & finalizer |
+| `platform.pliauga.dev` | `apps/status` | `get, update, patch` | Status subresource |
+| `platform.pliauga.dev` | `apps/finalizers` | `update` | Finalizer management |
 | `apps` | `deployments` | `get, list, watch, create, update, patch, delete` | Managed workload |
 | `""` (core) | `services` | `get, list, watch, create, update, patch, delete` | Managed Service |
 | `""` (core) | `events` | `create, patch` | Audit & deprovision events |
@@ -450,7 +450,7 @@ kube-paas/
 | **Container escape / root exploit** | Privileged pod, root UID, extra Linux caps | Operator SecurityContext defaults + Kyverno `disallow-privileged-root` (`Enforce`) | Controller + Admission | Host kernel vulnerabilities; mitigate via current `kind` node image |
 | **Noisy neighbour / OOM DoS** | Missing CPU/memory requests & limits | Operator default requests/limits + Kyverno `require-resources` (`Enforce`) | Controller + Admission | Limits tuned per app; laptop memory contention possible under load |
 | **Shadow/unowned workloads** | Orphaned pods with no team attribution | Operator label propagation + Kyverno `require-standard-labels` (`Enforce`) | Controller + Admission | Label truthfulness not cryptographically verified |
-| **Untrusted registry pull** | Pull from attacker-controlled registry | Kyverno `restrict-image-registries` allow-list (`ghcr.io/<owner>`, curated upstream) | Admission | Upstream compromise of allow-listed base image (mitigated by Trivy + SBOM) |
+| **Untrusted registry pull** | Pull from attacker-controlled registry | Kyverno `restrict-image-registries` allow-list (`ghcr.io/pliauga`, curated upstream) | Admission | Upstream compromise of allow-listed base image (mitigated by Trivy + SBOM) |
 | **Unsigned / tampered `prod` artifact** | Forged image pushed to allowed registry | Cosign keyless signing in CI + Kyverno `verify-image-signatures` (`Enforce` in `prod`) | CI + Admission | Offline `kind` demo needs Sigstore Rekor/Fulcio trust root or local key fallback |
 | **Lateral pod movement** | Compromised pod scans cluster services | Operator-generated default-deny `NetworkPolicy` + explicit allow from gateway & Prometheus | Network | `kindnet` does **not** enforce `NetworkPolicy` natively! Documented in §9 Risk Register |
 | **Over-privileged operator** | Compromised operator reads Secrets or cluster-admin | Minimal RBAC (§3.7), zero `secrets` read, `automountServiceAccountToken: false` on apps | RBAC | Compromise still allows mutating managed workload kinds in watched namespaces |
@@ -468,7 +468,7 @@ kube-paas/
 | Trigger | Workflow | Jobs / Steps | Failure Gate |
 | :--- | :--- | :--- | :--- |
 | **Pull Request** | `ci.yml` | 1. `go vet` + `golangci-lint` (`operator/`, `sample-app/`)<br>2. Unit tests + `envtest` integration tests + coverage artifact (`>= 80%` on `internal/controller`)<br>3. `go build` binaries & Docker image build (no push)<br>4. Trivy scan (`fs` + built image; `--exit-code 1 --severity HIGH,CRITICAL`)<br>5. `kubeconform` validation of rendered Kustomize overlays + CRD schemas<br>6. `kyverno test policies/tests/`<br>7. `kind` e2e job (create cluster, load local images, install minimal Envoy Gateway + operator, apply `App`, wait Ready, curl `http://hello.local` -> assert HTTP 200, dump logs on failure) | Any non-zero exit blocks merge |
-| **Merge to `main`** | `ci.yml` (main jobs) | 1. Build multi-arch (`linux/amd64`, `linux/arm64`) operator & sample-app images<br>2. Push to `ghcr.io/<owner>/...` tagged with commit SHA<br>3. Generate CycloneDX/SPDX SBOM via Syft + attach attestation<br>4. Keyless sign with `cosign sign` (GitHub Actions OIDC `id-token: write`)<br>5. Automated PR (or direct bot commit with branch policy) updating `gitops/apps/overlays/dev/kustomization.yaml` | Unsigned or failed scan never updates `dev` |
+| **Merge to `main`** | `ci.yml` (main jobs) | 1. Build multi-arch (`linux/amd64`, `linux/arm64`) operator & sample-app images<br>2. Push to `ghcr.io/pliauga/...` tagged with commit SHA<br>3. Generate CycloneDX/SPDX SBOM via Syft + attach attestation<br>4. Keyless sign with `cosign sign` (GitHub Actions OIDC `id-token: write`)<br>5. Automated PR (or direct bot commit with branch policy) updating `gitops/apps/overlays/dev/kustomization.yaml` | Unsigned or failed scan never updates `dev` |
 | **Tag `v*`** | `release.yml` | 1. Re-verify tests & scans<br>2. Promote immutable image tag/digest to release assets & GitHub Release notes<br>3. Generate changelog (conventional commits)<br>4. Attach signed SBOM + release manifest bundle<br>5. Open promotion PR updating `gitops/apps/overlays/prod/kustomization.yaml` | Requires human merge + sync for `prod` |
 
 ### 6.2 Least-Privilege GitHub Actions Permissions
