@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -319,5 +321,177 @@ func TestTracingUnreachableCollectorNonBlocking(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 even when collector unreachable, got %d", rec.Code)
+	}
+}
+
+func TestRootInvalidTraceparentNotReflected(t *testing.T) {
+	srv := newServer("hello", testLogger())
+	h := srv.handler()
+
+	for _, raw := range []string{
+		"not-a-traceparent",
+		"<script>alert(1)</script>",
+		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("traceparent", raw)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for %q, got %d", raw, rec.Code)
+		}
+		var body map[string]string
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if body["traceparent"] != "" {
+			t.Fatalf("expected empty traceparent for invalid header %q, got %q", raw, body["traceparent"])
+		}
+	}
+
+	const upper = "  00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01  "
+	const want = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("traceparent", upper)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var body map[string]string
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("decode normalized response: %v", err)
+	}
+	if body["traceparent"] != want {
+		t.Fatalf("expected normalized traceparent %q, got %q", want, body["traceparent"])
+	}
+}
+
+func TestSlowConcurrencyLimit(t *testing.T) {
+	srv := newServer("hello", testLogger())
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	var wg sync.WaitGroup
+	statuses := make([]int, maxConcurrentSlow)
+	for i := range maxConcurrentSlow {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp, err := ts.Client().Get(ts.URL + "/slow?ms=200")
+			if err != nil {
+				t.Errorf("request %d failed: %v", idx, err)
+				return
+			}
+			statuses[idx] = resp.StatusCode
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}(i)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(srv.slowSem) < maxConcurrentSlow && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(srv.slowSem) < maxConcurrentSlow {
+		wg.Wait()
+		t.Fatalf("semaphore never saturated: got %d/%d", len(srv.slowSem), maxConcurrentSlow)
+	}
+
+	resp, err := ts.Client().Get(ts.URL + "/slow?ms=5")
+	if err != nil {
+		wg.Wait()
+		t.Fatalf("overflow request failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		wg.Wait()
+		t.Fatalf("expected 429 when /slow saturated, got %d", resp.StatusCode)
+	}
+
+	wg.Wait()
+	for i, code := range statuses {
+		if code != http.StatusOK {
+			t.Fatalf("concurrent request %d expected 200, got %d", i, code)
+		}
+	}
+
+	afterResp, err := ts.Client().Get(ts.URL + "/slow?ms=5")
+	if err != nil {
+		t.Fatalf("post-drain request failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, afterResp.Body)
+	_ = afterResp.Body.Close()
+	if afterResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after semaphore drain, got %d", afterResp.StatusCode)
+	}
+}
+
+func TestTracerConcurrentFinishAndClose(t *testing.T) {
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer collector.Close()
+
+	for range 20 {
+		tr := newTracer("sample-app", "", collector.URL, "", testLogger())
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 50 {
+					sb, _ := tr.startSpan(httptest.NewRequest(http.MethodGet, "/", nil), "/")
+					tr.finishSpan(sb, http.MethodGet, "/", http.StatusOK)
+				}
+			}()
+		}
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				tr.Close(ctx)
+			}()
+		}
+		wg.Wait()
+	}
+}
+
+func TestTracerDoesNotFollowRedirects(t *testing.T) {
+	var redirectHit, targetHit atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHit.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHit.Store(true)
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	tr := newTracer("sample-app", "", redirector.URL, "", logger)
+	srv := newServerWithTracer("sample-app", logger, tr)
+
+	rec := httptest.NewRecorder()
+	srv.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	tr.Close(ctx)
+
+	if !redirectHit.Load() {
+		t.Fatalf("expected collector redirect endpoint to be called")
+	}
+	if targetHit.Load() {
+		t.Fatalf("expected tracer HTTP client not to follow 302 redirect")
+	}
+	if !strings.Contains(logBuf.String(), "non-2xx status") {
+		t.Fatalf("expected non-2xx warning in logs, got %s", logBuf.String())
 	}
 }

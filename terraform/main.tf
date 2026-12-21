@@ -63,6 +63,10 @@ module "vpc" {
   enable_dns_hostnames = true
   enable_dns_support   = true
 
+  enable_flow_log                      = true
+  create_flow_log_cloudwatch_log_group = true
+  create_flow_log_cloudwatch_iam_role  = true
+
   # Subnet discovery tags for AWS Load Balancer Controller (NLB for Envoy Gateway).
   public_subnet_tags = {
     "kubernetes.io/role/elb" = "1"
@@ -97,12 +101,13 @@ module "eks" {
   enable_irsa = true
 
   # Envelope encryption for Kubernetes Secrets using a dedicated KMS key.
-  create_kms_key = true
+  create_kms_key          = true
+  enable_kms_key_rotation = true
   cluster_encryption_config = {
     resources = ["secrets"]
   }
 
-  cluster_enabled_log_types = ["api", "audit", "authenticator"]
+  cluster_enabled_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
 
   cluster_addons = {
     coredns = {
@@ -208,7 +213,45 @@ resource "aws_s3_bucket_lifecycle_configuration" "tempo_traces" {
     expiration {
       days = var.tempo_retention_days
     }
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.tempo_retention_days
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
   }
+}
+
+data "aws_iam_policy_document" "tempo_tls_only" {
+  statement {
+    sid    = "DenyInsecureTransport"
+    effect = "Deny"
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    actions = ["s3:*"]
+
+    resources = [
+      aws_s3_bucket.tempo_traces.arn,
+      "${aws_s3_bucket.tempo_traces.arn}/*",
+    ]
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "tempo_traces" {
+  bucket = aws_s3_bucket.tempo_traces.id
+  policy = data.aws_iam_policy_document.tempo_tls_only.json
 }
 
 # Least-privilege IRSA role for Tempo to read/write only the trace bucket.

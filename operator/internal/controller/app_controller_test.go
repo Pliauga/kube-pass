@@ -346,6 +346,38 @@ var _ = Describe("App Controller", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, inverted)).NotTo(Succeed())
+
+		upperLatest := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-latest-upper"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image: "ghcr.io/pliauga/sample-app:LATEST",
+				Port:  8080,
+				Owner: testOwner,
+			},
+		}
+		Expect(k8sClient.Create(ctx, upperLatest)).NotTo(Succeed())
+
+		badSA := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-sa"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image:              testImage,
+				Port:               8080,
+				Owner:              testOwner,
+				ServiceAccountName: "INVALID_SA",
+			},
+		}
+		Expect(k8sClient.Create(ctx, badSA)).NotTo(Succeed())
+
+		badInterval := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-interval"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image:   testImage,
+				Port:    8080,
+				Owner:   testOwner,
+				Metrics: &platformv1alpha1.MetricsSpec{Interval: "5x"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, badInterval)).NotTo(Succeed())
 	})
 
 	It("marks App Degraded without hot-looping on deterministic runtime validation errors", func() {
@@ -358,8 +390,8 @@ var _ = Describe("App Controller", func() {
 				Port:  8080,
 				Owner: testOwner,
 				Env: []corev1.EnvVar{
-					{Name: "LOG_LEVEL", Value: "info"},
-					{Name: "LOG_LEVEL", Value: "debug"},
+					{Name: testEnvLogLevel, Value: "info"},
+					{Name: testEnvLogLevel, Value: "debug"},
 				},
 			},
 		}

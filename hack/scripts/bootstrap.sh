@@ -54,6 +54,14 @@ echo "Ensuring dev and prod namespaces exist..."
 kubectl create namespace dev --dry-run=client -o yaml | kubectl apply -f -
 kubectl create namespace prod --dry-run=client -o yaml | kubectl apply -f -
 
+echo "Labeling dev and prod namespaces for Pod Security Admission (restricted) and Gateway exposure..."
+kubectl label namespace dev prod \
+  pod-security.kubernetes.io/enforce=restricted \
+  pod-security.kubernetes.io/audit=restricted \
+  pod-security.kubernetes.io/warn=restricted \
+  platform.pliauga.dev/expose-enabled=true \
+  --overwrite
+
 echo "Applying dev App overlay locally..."
 kustomize build gitops/apps/overlays/dev | kubectl apply -f -
 

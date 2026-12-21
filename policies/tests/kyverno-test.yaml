@@ -25,6 +25,8 @@ results:
       - bad-no-tag
       - bad-registry-port-no-tag
       - bad-latest-tag
+      - bad-latest-tag-upper
+      - bad-ephemeral-latest
     kind: Pod
     result: fail
   - policy: disallow-latest-tag
@@ -44,6 +46,10 @@ results:
   - policy: disallow-privileged-root
     resources:
       - bad-privileged-root
+      - bad-ephemeral-privileged
+      - bad-cap-sys-admin
+      - bad-host-network
+      - bad-host-path
     kind: Pod
     result: fail
   - policy: disallow-privileged-root
@@ -117,5 +123,6 @@ results:
     rule: verify-image-signatures-prod
     resources:
       - prod-unsigned-pod
+      - prod-unsigned-init-pod
     kind: Pod
     result: fail

@@ -73,6 +73,11 @@ variable "cluster_endpoint_public_access_cidrs" {
   description = "Explicit CIDR allowlist for the public EKS API endpoint. Empty by default; avoid 0.0.0.0/0."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for cidr in var.cluster_endpoint_public_access_cidrs : cidr != "0.0.0.0/0" && cidr != "::/0"])
+    error_message = "cluster_endpoint_public_access_cidrs must not allow 0.0.0.0/0 or ::/0."
+  }
 }
 
 variable "enable_cluster_creator_admin_permissions" {

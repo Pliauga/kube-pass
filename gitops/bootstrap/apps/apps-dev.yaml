@@ -6,7 +6,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "30"
 spec:
-  project: kube-paas
+  project: kube-paas-tenants
   source:
     repoURL: https://github.com/Pliauga/kube-paas.git
     targetRevision: main

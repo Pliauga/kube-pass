@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -30,6 +31,7 @@ const (
 	allZeroTraceID    = "00000000000000000000000000000000"
 	allZeroSpanID     = "0000000000000000"
 	otlpTracesPath    = "/v1/traces"
+	maxExportRespBody = 4096
 )
 
 type traceContext struct {
@@ -93,8 +95,8 @@ type tracer struct {
 	logger     *slog.Logger
 	queue      chan otlpSpan
 	dropped    atomic.Uint64
-	closeOnce  sync.Once
-	closed     atomic.Bool
+	mu         sync.RWMutex
+	closed     bool
 	workerDone chan struct{}
 }
 
@@ -107,11 +109,31 @@ func newTracer(serviceName, rawResourceAttrs, httpEndpoint, genericEndpoint stri
 	})
 	attrs = append(attrs, parseResourceAttributes(rawResourceAttrs)...)
 
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   exportTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   exportTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+
 	t := &tracer{
 		endpoint: endpoint,
 		resource: attrs,
-		client:   &http.Client{Timeout: exportTimeout},
-		logger:   logger,
+		client: &http.Client{
+			Timeout:   exportTimeout,
+			Transport: transport,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		logger: logger,
 	}
 	if endpoint != "" {
 		t.queue = make(chan otlpSpan, traceQueueSize)
@@ -200,11 +222,8 @@ func isHex(s string) bool {
 func randomHex(numBytes int) string {
 	buf := make([]byte, numBytes)
 	if _, err := rand.Read(buf); err != nil {
-		// crypto/rand failure is fatal on supported platforms; fall back to non-zero time bytes.
-		now := uint64(time.Now().UnixNano()) | 1
-		for i := range buf {
-			buf[i] = byte(now >> (uint(i%8) * 8))
-		}
+		slog.Error("crypto/rand read failed", "error", err)
+		return ""
 	}
 	return hex.EncodeToString(buf)
 }
@@ -241,7 +260,7 @@ func (t *tracer) startSpan(r *http.Request, route string) (*spanBuilder, string)
 }
 
 func (t *tracer) finishSpan(sb *spanBuilder, method, route string, status int) {
-	if t == nil || t.endpoint == "" || t.closed.Load() {
+	if t == nil || t.endpoint == "" {
 		return
 	}
 	end := time.Now()
@@ -264,11 +283,17 @@ func (t *tracer) finishSpan(sb *spanBuilder, method, route string, status int) {
 		},
 		Status: otlpStatus{Code: code},
 	}
+	t.mu.RLock()
+	if t.closed || t.queue == nil {
+		t.mu.RUnlock()
+		return
+	}
 	select {
 	case t.queue <- span:
 	default:
 		t.dropped.Add(1)
 	}
+	t.mu.RUnlock()
 }
 
 func (t *tracer) runWorker() {
@@ -297,7 +322,9 @@ func (t *tracer) exportSpan(span otlpSpan) {
 		t.logger.Warn("marshal otlp span failed", "error", err)
 		return
 	}
-	req, err := http.NewRequest(http.MethodPost, t.endpoint, bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint, bytes.NewReader(body))
 	if err != nil {
 		t.logger.Warn("build otlp request failed", "error", err)
 		return
@@ -308,18 +335,23 @@ func (t *tracer) exportSpan(span otlpSpan) {
 		t.logger.Debug("export otlp span failed", "error", err, "endpoint", t.endpoint)
 		return
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxExportRespBody))
 	_ = resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		t.logger.Warn("export otlp span returned non-2xx status", "status", resp.StatusCode, "endpoint", t.endpoint)
+	}
 }
 
 func (t *tracer) Close(ctx context.Context) {
 	if t == nil || t.queue == nil {
 		return
 	}
-	t.closeOnce.Do(func() {
-		t.closed.Store(true)
+	t.mu.Lock()
+	if !t.closed {
+		t.closed = true
 		close(t.queue)
-	})
+	}
+	t.mu.Unlock()
 	select {
 	case <-t.workerDone:
 	case <-ctx.Done():

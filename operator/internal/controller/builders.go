@@ -18,6 +18,7 @@ package controller
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -45,16 +46,21 @@ const (
 	MonitoringNamespace = "monitoring"
 	// ObservabilityNamespace is the namespace hosting the OpenTelemetry Collector.
 	ObservabilityNamespace = "observability"
+	// KubeSystemNamespace is the namespace hosting CoreDNS.
+	KubeSystemNamespace = "kube-system"
 
 	labelAppName       = "app.kubernetes.io/name"
 	labelAppInstance   = "app.kubernetes.io/instance"
 	labelAppVersion    = "app.kubernetes.io/version"
 	labelAppManagedBy  = "app.kubernetes.io/managed-by"
+	labelAppComponent  = "app.kubernetes.io/component"
+	labelK8sApp        = "k8s-app"
 	labelOwner         = "owner"
 	labelCostTier      = "platform.pliauga.dev/cost-tier"
 	labelNamespaceName = "kubernetes.io/metadata.name"
 
 	kindDeployment = "Deployment"
+	kindPod        = "Pod"
 	keyApp         = "app"
 	keyName        = "name"
 	keyNamespace   = "namespace"
@@ -79,18 +85,35 @@ func StandardLabels(app *platformv1alpha1.App, eff EffectiveAppSpec) map[string]
 	return labels
 }
 
+var (
+	nonLabelChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+	edgeNonAlnum  = regexp.MustCompile(`^[^A-Za-z0-9]+|[^A-Za-z0-9]+$`)
+)
+
 func imageVersionLabel(image string) string {
+	raw := ""
 	if idx := strings.LastIndex(image, "@sha256:"); idx != -1 {
-		digest := image[idx+8:]
-		if len(digest) > 12 {
-			return digest[:12]
+		raw = image[idx+8:]
+		if len(raw) > 12 {
+			raw = raw[:12]
 		}
-		return digest
+	} else if idx := strings.LastIndex(image, ":"); idx != -1 && idx > strings.LastIndex(image, "/") {
+		raw = image[idx+1:]
 	}
-	if idx := strings.LastIndex(image, ":"); idx != -1 && idx > strings.LastIndex(image, "/") {
-		return image[idx+1:]
+	return sanitizeLabelValue(raw)
+}
+
+func sanitizeLabelValue(raw string) string {
+	s := nonLabelChars.ReplaceAllString(raw, "-")
+	s = edgeNonAlnum.ReplaceAllString(s, "")
+	if len(s) > 63 {
+		s = s[:63]
+		s = edgeNonAlnum.ReplaceAllString(s, "")
 	}
-	return "unknown"
+	if s == "" {
+		return "unknown"
+	}
+	return s
 }
 
 func buildContainerEnv(app *platformv1alpha1.App, eff EffectiveAppSpec) []corev1.EnvVar {
@@ -264,6 +287,16 @@ func BuildNetworkPolicy(app *platformv1alpha1.App, eff EffectiveAppSpec) *networ
 
 	egressRules := []networkingv1.NetworkPolicyEgressRule{
 		{
+			To: []networkingv1.NetworkPolicyPeer{
+				{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{labelNamespaceName: KubeSystemNamespace},
+					},
+					PodSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{labelK8sApp: "kube-dns"},
+					},
+				},
+			},
 			Ports: []networkingv1.NetworkPolicyPort{
 				{Protocol: &udp, Port: &dnsPort},
 				{Protocol: &tcp, Port: &dnsPort},
@@ -276,6 +309,9 @@ func BuildNetworkPolicy(app *platformv1alpha1.App, eff EffectiveAppSpec) *networ
 				{
 					NamespaceSelector: &metav1.LabelSelector{
 						MatchLabels: map[string]string{labelNamespaceName: ObservabilityNamespace},
+					},
+					PodSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{labelAppName: "opentelemetry-collector"},
 					},
 				},
 			},
@@ -311,10 +347,19 @@ func BuildNetworkPolicy(app *platformv1alpha1.App, eff EffectiveAppSpec) *networ
 							NamespaceSelector: &metav1.LabelSelector{
 								MatchLabels: map[string]string{labelNamespaceName: GatewayNamespace},
 							},
+							PodSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									labelAppName:      "envoy",
+									labelAppComponent: "proxy",
+								},
+							},
 						},
 						{
 							NamespaceSelector: &metav1.LabelSelector{
 								MatchLabels: map[string]string{labelNamespaceName: MonitoringNamespace},
+							},
+							PodSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{labelAppName: "prometheus"},
 							},
 						},
 					},

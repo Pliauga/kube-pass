@@ -232,6 +232,7 @@ func (r *AppReconciler) reconcileChildren(
 		toPrune = append(toPrune, unstructuredStub(serviceMonitorGVK(), app.Namespace, app.Name))
 	}
 
+	log := logf.FromContext(ctx).WithValues(keyApp, app.Name, keyNamespace, app.Namespace)
 	managed := make([]platformv1alpha1.ManagedResource, 0, len(desired))
 	for _, child := range desired {
 		if err := controllerutil.SetControllerReference(app, child, r.Scheme); err != nil {
@@ -240,12 +241,16 @@ func (r *AppReconciler) reconcileChildren(
 		if err := r.applyObject(ctx, child); err != nil {
 			if meta.IsNoMatchError(err) {
 				r.emitEvent(app, corev1.EventTypeWarning, reasonMissingCRD, "Apply", err.Error())
-				_ = r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonMissingCRD))
+				if statusErr := r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonMissingCRD)); statusErr != nil {
+					log.Error(statusErr, "failed to patch App status after missing CRD")
+				}
 				RecordAppStatus(app, eff, false)
 				return managed, ctrl.Result{RequeueAfter: missingCRDRequeueAfter}, nil
 			}
 			r.emitEvent(app, corev1.EventTypeWarning, reasonReconcileError, "Apply", err.Error())
-			_ = r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonReconcileError))
+			if statusErr := r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonReconcileError)); statusErr != nil {
+				log.Error(statusErr, "failed to patch App status after apply error")
+			}
 			RecordAppStatus(app, eff, false)
 			return managed, ctrl.Result{}, err
 		}
@@ -258,7 +263,9 @@ func (r *AppReconciler) reconcileChildren(
 	for _, obj := range toPrune {
 		if err := r.deleteIfExists(ctx, obj); err != nil {
 			r.emitEvent(app, corev1.EventTypeWarning, reasonReconcileError, "Prune", err.Error())
-			_ = r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonReconcileError))
+			if statusErr := r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonReconcileError)); statusErr != nil {
+				log.Error(statusErr, "failed to patch App status after prune error")
+			}
 			RecordAppStatus(app, eff, false)
 			return managed, ctrl.Result{}, err
 		}

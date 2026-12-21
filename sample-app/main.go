@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	defaultPort    = "8080"
-	defaultAppName = "sample-app"
-	maxSlowMS      = 2000
+	defaultPort       = "8080"
+	defaultAppName    = "sample-app"
+	maxSlowMS         = 2000
+	maxConcurrentSlow = 16
 )
 
 var latencyBuckets = []float64{0.01, 0.05, 0.1, 0.3, 0.5, 1.0, 2.5}
@@ -108,6 +109,7 @@ type server struct {
 	metrics *metrics
 	tracer  *tracer
 	ready   atomic.Bool
+	slowSem chan struct{}
 }
 
 func newServer(appName string, logger *slog.Logger) *server {
@@ -123,6 +125,7 @@ func newServerWithTracer(appName string, logger *slog.Logger, tr *tracer) *serve
 		logger:  logger,
 		metrics: newMetrics(),
 		tracer:  tr,
+		slowSem: make(chan struct{}, maxConcurrentSlow),
 	}
 	s.ready.Store(true)
 	return s
@@ -143,7 +146,10 @@ func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	start := sb.start
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	rec.Header().Set(traceparentHeader, outgoingTP)
-	incomingTP := r.Header.Get(traceparentHeader)
+	incomingTP := ""
+	if parsed, ok := parseTraceparent(r.Header.Get(traceparentHeader)); ok {
+		incomingTP = formatTraceparent(parsed.traceID, parsed.spanID, parsed.flags)
+	}
 	resp := map[string]string{
 		"service":     s.appName,
 		"status":      "ok",
@@ -188,6 +194,15 @@ func (s *server) handleSlow(w http.ResponseWriter, r *http.Request) {
 	sb, outgoingTP := s.tracer.startSpan(r, "/slow")
 	start := sb.start
 	w.Header().Set(traceparentHeader, outgoingTP)
+	select {
+	case s.slowSem <- struct{}{}:
+		defer func() { <-s.slowSem }()
+	default:
+		http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
+		s.metrics.observe(r.Method, "/slow", http.StatusTooManyRequests, time.Since(start))
+		s.tracer.finishSpan(sb, r.Method, "/slow", http.StatusTooManyRequests)
+		return
+	}
 	delayMS := 350
 	if raw := r.URL.Query().Get("ms"); raw != "" {
 		parsed, err := strconv.Atoi(raw)

@@ -284,7 +284,7 @@ spec:
                 type: string
                 x-kubernetes-validations:
                 - message: image must specify a non-latest tag or sha256 digest
-                  rule: '!self.endsWith('':latest'') && self.matches(''(:[^/:]+|@sha256:[a-f0-9]{64})$'')'
+                  rule: '!self.matches(''(?i):latest$'') && self.matches(''(:[^/:]+|@sha256:[a-f0-9]{64})$'')'
               metrics:
                 description: Metrics configures Prometheus scraping via ServiceMonitor.
                 properties:
@@ -295,6 +295,7 @@ spec:
                   interval:
                     default: 30s
                     description: Interval is the Prometheus scrape interval.
+                    pattern: ^([1-9][0-9]*[smh])$
                     type: string
                   path:
                     default: /metrics
@@ -408,6 +409,9 @@ spec:
                   uses default with automountServiceAccountToken=false.
                 maxLength: 253
                 type: string
+                x-kubernetes-validations:
+                - message: serviceAccountName must be a valid DNS subdomain name
+                  rule: self == '' || self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')
               tracing:
                 description: Tracing configures OpenTelemetry environment injection.
                 properties:

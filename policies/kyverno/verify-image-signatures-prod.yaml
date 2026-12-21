@@ -37,11 +37,15 @@ spec:
         keyless:
           identities:
             - issuer: "https://token.actions.githubusercontent.com"
-              subjectRegExp: "^https://github\\.com/Pliauga/kube-paas/"
+              subjectRegExp: "^https://github\\.com/Pliauga/kube-paas/\\.github/workflows/release\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
         ctlog:
           url: https://rekor.sigstore.dev
   validations:
     - expression: >-
-        images.containers.filter(image, image.startsWith('ghcr.io/pliauga/')).map(image, verifyImageSignatures(image, [attestors.githubActionsOidc])).all(e, e > 0)
+        (images.containers + images.initContainers + images.ephemeralContainers).filter(image, image.startsWith('ghcr.io/pliauga/')).all(image, image.matches('^.+@sha256:[a-f0-9]{64}$'))
       message: >-
-        Images from ghcr.io/pliauga/* in prod must have a valid keyless cosign signature issued by GitHub Actions OIDC for Pliauga/kube-paas.
+        Images from ghcr.io/pliauga/* in prod must be pinned to an immutable @sha256 digest.
+    - expression: >-
+        (images.containers + images.initContainers + images.ephemeralContainers).filter(image, image.startsWith('ghcr.io/pliauga/')).map(image, verifyImageSignatures(image, [attestors.githubActionsOidc])).all(e, e > 0)
+      message: >-
+        Images from ghcr.io/pliauga/* in prod must have a valid keyless cosign signature issued by GitHub Actions OIDC for Pliauga/kube-paas release tags.

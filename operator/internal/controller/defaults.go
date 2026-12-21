@@ -19,12 +19,43 @@ package controller
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	platformv1alpha1 "github.com/Pliauga/kube-paas/operator/api/v1alpha1"
 )
+
+var reservedEnvPrefixes = []string{
+	"OTEL_",
+	"LD_",
+	"SSL_CERT_",
+}
+
+var reservedEnvNames = map[string]struct{}{
+	"HTTP_PROXY":  {},
+	"HTTPS_PROXY": {},
+	"NO_PROXY":    {},
+	"http_proxy":  {},
+	"https_proxy": {},
+	"no_proxy":    {},
+	"GODEBUG":     {},
+}
+
+func isReservedEnvVar(name string) bool {
+	if _, ok := reservedEnvNames[name]; ok {
+		return true
+	}
+	for _, prefix := range reservedEnvPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+const minMetricsInterval = 15 * time.Second
 
 const (
 	// DefaultOTelEndpoint is the cluster-local OpenTelemetry Collector gRPC endpoint.
@@ -205,7 +236,31 @@ func ValidateEffectiveSpec(eff EffectiveAppSpec) error {
 		if _, dup := seen[name]; dup {
 			return &ValidationError{Message: fmt.Sprintf("duplicate env var name %q", name)}
 		}
+		if isReservedEnvVar(name) {
+			return &ValidationError{Message: fmt.Sprintf("env var name %q is reserved by the platform", name)}
+		}
 		seen[name] = struct{}{}
+	}
+
+	if eff.MetricsInterval != "" {
+		interval, err := time.ParseDuration(eff.MetricsInterval)
+		if err != nil {
+			return &ValidationError{Message: fmt.Sprintf("invalid metrics.interval %q: %v", eff.MetricsInterval, err)}
+		}
+		if interval < minMetricsInterval {
+			return &ValidationError{Message: fmt.Sprintf("metrics.interval (%s) must be at least 15s", eff.MetricsInterval)}
+		}
+	}
+
+	for name, qty := range eff.Resources.Requests {
+		if qty.Sign() < 0 {
+			return &ValidationError{Message: fmt.Sprintf("resources.requests.%s (%s) must not be negative", name, qty.String())}
+		}
+	}
+	for name, qty := range eff.Resources.Limits {
+		if qty.Sign() < 0 {
+			return &ValidationError{Message: fmt.Sprintf("resources.limits.%s (%s) must not be negative", name, qty.String())}
+		}
 	}
 
 	if reqCPU, hasReq := eff.Resources.Requests[corev1.ResourceCPU]; hasReq {

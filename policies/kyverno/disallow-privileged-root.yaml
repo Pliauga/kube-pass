@@ -58,3 +58,19 @@ spec:
         )
       message: >-
         All containers must drop ALL Linux capabilities (securityContext.capabilities.drop: ["ALL"]).
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])).all(c,
+          c.?securityContext.?capabilities.?add.orValue([]).size() == 0
+        )
+      message: >-
+        Adding Linux capabilities is forbidden. Leave securityContext.capabilities.add empty or unset on all containers.
+    - expression: >-
+        !object.spec.?hostNetwork.orValue(false) &&
+        !object.spec.?hostPID.orValue(false) &&
+        !object.spec.?hostIPC.orValue(false)
+      message: >-
+        Host namespaces (hostNetwork, hostPID, hostIPC) are forbidden in app namespaces.
+    - expression: >-
+        !object.spec.?volumes.orValue([]).exists(v, has(v.hostPath))
+      message: >-
+        hostPath volumes are forbidden in app namespaces.

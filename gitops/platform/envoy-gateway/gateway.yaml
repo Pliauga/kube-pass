@@ -56,4 +56,7 @@ spec:
       port: 80
       allowedRoutes:
         namespaces:
-          from: All
+          from: Selector
+          selector:
+            matchLabels:
+              platform.pliauga.dev/expose-enabled: "true"

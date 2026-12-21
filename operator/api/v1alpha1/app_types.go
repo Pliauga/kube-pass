@@ -117,6 +117,7 @@ type MetricsSpec struct {
 	PortName string `json:"portName,omitempty"`
 
 	// Interval is the Prometheus scrape interval.
+	// +kubebuilder:validation:Pattern=`^([1-9][0-9]*[smh])$`
 	// +kubebuilder:default="30s"
 	// +optional
 	Interval string `json:"interval,omitempty"`
@@ -142,7 +143,7 @@ type ProbesSpec struct {
 type AppSpec struct {
 	// Image is the immutable container image reference (must include tag or sha256 digest; ':latest' is forbidden).
 	// +kubebuilder:validation:MinLength=3
-	// +kubebuilder:validation:XValidation:rule="!self.endsWith(':latest') && self.matches('(:[^/:]+|@sha256:[a-f0-9]{64})$')",message="image must specify a non-latest tag or sha256 digest"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('(?i):latest$') && self.matches('(:[^/:]+|@sha256:[a-f0-9]{64})$')",message="image must specify a non-latest tag or sha256 digest"
 	// +required
 	Image string `json:"image"`
 
@@ -195,6 +196,7 @@ type AppSpec struct {
 
 	// ServiceAccountName sets the Pod serviceAccountName; empty uses default with automountServiceAccountToken=false.
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="self == '' || self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')",message="serviceAccountName must be a valid DNS subdomain name"
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 

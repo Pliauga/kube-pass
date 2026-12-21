@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,17 +42,24 @@ import (
 )
 
 const (
-	testAppName = "hello"
-	testImage   = "ghcr.io/pliauga/sample-app:0.1.0"
-	testOwner   = "platform-team"
-	testHost    = "hello.local"
+	testAppName        = "hello"
+	testNamespace      = "dev"
+	testImage          = "ghcr.io/pliauga/sample-app:0.1.0"
+	testOwner          = "platform-team"
+	testHost           = "hello.local"
+	testEnvFoo         = "FOO"
+	testEnvLogLevel    = "LOG_LEVEL"
+	testInterval15s    = "15s"
+	testVersionUnknown = "unknown"
+	testResultPass     = "pass"
+	testResultFail     = "fail"
 )
 
 func baseApp() *platformv1alpha1.App {
 	return &platformv1alpha1.App{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       testAppName,
-			Namespace:  "dev",
+			Namespace:  testNamespace,
 			Generation: 2,
 		},
 		Spec: platformv1alpha1.AppSpec{
@@ -90,7 +98,7 @@ func TestApplyDefaultsAndValidation(t *testing.T) {
 
 	// Duplicate env var must return ValidationError.
 	dup := app.Spec
-	dup.Env = []corev1.EnvVar{{Name: "FOO", Value: "1"}, {Name: "FOO", Value: "2"}}
+	dup.Env = []corev1.EnvVar{{Name: testEnvFoo, Value: "1"}, {Name: testEnvFoo, Value: "2"}}
 	if err := ValidateEffectiveSpec(ApplyDefaults(dup)); err == nil {
 		t.Fatal("expected ValidationError for duplicate env var")
 	}
@@ -129,6 +137,92 @@ func TestApplyDefaultsAndValidation(t *testing.T) {
 	if err := ValidateSpec(both, ApplyDefaults(both)); err == nil {
 		t.Fatal("expected ValidationError when replicas and autoscaling are both set")
 	}
+
+	// Normal env vars remain allowed.
+	normalEnv := app.Spec
+	normalEnv.Env = []corev1.EnvVar{
+		{Name: testEnvLogLevel, Value: "info"},
+		{Name: "APP_NAME", Value: "hello"},
+		{Name: testEnvFoo, Value: "bar"},
+	}
+	if err := ValidateEffectiveSpec(ApplyDefaults(normalEnv)); err != nil {
+		t.Fatalf("expected normal env vars to be allowed, got %v", err)
+	}
+
+	// Reserved env vars rejected (OPR-01).
+	for _, reserved := range []string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_SERVICE_NAME",
+		"LD_PRELOAD",
+		"LD_LIBRARY_PATH",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"NO_PROXY",
+		"http_proxy",
+		"https_proxy",
+		"no_proxy",
+		"SSL_CERT_FILE",
+		"SSL_CERT_DIR",
+		"GODEBUG",
+	} {
+		badEnv := app.Spec
+		badEnv.Env = []corev1.EnvVar{{Name: reserved, Value: "override"}}
+		err := ValidateEffectiveSpec(ApplyDefaults(badEnv))
+		if _, ok := errors.AsType[*ValidationError](err); !ok {
+			t.Fatalf("expected ValidationError for reserved env var %q, got %v", reserved, err)
+		}
+	}
+
+	// Negative resource quantities rejected (OPR-05).
+	for _, tc := range []struct {
+		name string
+		res  corev1.ResourceRequirements
+	}{
+		{
+			name: "negative cpu request",
+			res:  corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("-100m")}},
+		},
+		{
+			name: "negative memory request",
+			res:  corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("-64Mi")}},
+		},
+		{
+			name: "negative cpu limit",
+			res:  corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("-500m")}},
+		},
+		{
+			name: "negative memory limit",
+			res:  corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("-256Mi")}},
+		},
+		{
+			name: "negative ephemeral-storage request",
+			res:  corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("-1Gi")}},
+		},
+	} {
+		negRes := app.Spec
+		negRes.Resources = tc.res
+		err := ValidateEffectiveSpec(ApplyDefaults(negRes))
+		if _, ok := errors.AsType[*ValidationError](err); !ok {
+			t.Fatalf("expected ValidationError for %s, got %v", tc.name, err)
+		}
+	}
+
+	// metrics.interval < 15s or invalid rejected; >= 15s allowed (OPR-05).
+	for _, badInterval := range []string{"0s", "5s", "14s", "not-a-duration"} {
+		badMetrics := app.Spec
+		badMetrics.Metrics = &platformv1alpha1.MetricsSpec{Interval: badInterval}
+		err := ValidateEffectiveSpec(ApplyDefaults(badMetrics))
+		if _, ok := errors.AsType[*ValidationError](err); !ok {
+			t.Fatalf("expected ValidationError for metrics.interval=%q, got %v", badInterval, err)
+		}
+	}
+	for _, goodInterval := range []string{testInterval15s, "30s", "1m", "1h"} {
+		goodMetrics := app.Spec
+		goodMetrics.Metrics = &platformv1alpha1.MetricsSpec{Interval: goodInterval}
+		if err := ValidateEffectiveSpec(ApplyDefaults(goodMetrics)); err != nil {
+			t.Fatalf("expected valid metrics.interval=%q, got %v", goodInterval, err)
+		}
+	}
 }
 
 func TestApplyDefaultsOverrides(t *testing.T) {
@@ -137,7 +231,7 @@ func TestApplyDefaultsOverrides(t *testing.T) {
 	spec.Autoscaling = &platformv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 6}
 	spec.Expose = &platformv1alpha1.ExposeSpec{Host: testHost}
 	spec.Tracing = &platformv1alpha1.TracingSpec{Enabled: &disabled, Endpoint: "http://custom:4317"}
-	spec.Metrics = &platformv1alpha1.MetricsSpec{Enabled: &disabled, Path: "/prom", PortName: "metrics", Interval: "15s"}
+	spec.Metrics = &platformv1alpha1.MetricsSpec{Enabled: &disabled, Path: "/prom", PortName: "metrics", Interval: testInterval15s}
 	spec.Probes = &platformv1alpha1.ProbesSpec{ReadinessPath: "/ready", LivenessPath: "/live"}
 	spec.CostTier = "burst"
 
@@ -157,7 +251,7 @@ func TestApplyDefaultsOverrides(t *testing.T) {
 	if eff.TracingEnabled || eff.TracingEndpoint != "http://custom:4317" {
 		t.Fatalf("unexpected tracing override: %+v", eff)
 	}
-	if eff.MetricsEnabled || eff.MetricsPath != "/prom" || eff.MetricsPortName != "metrics" || eff.MetricsInterval != "15s" {
+	if eff.MetricsEnabled || eff.MetricsPath != "/prom" || eff.MetricsPortName != "metrics" || eff.MetricsInterval != testInterval15s {
 		t.Fatalf("unexpected metrics override: %+v", eff)
 	}
 	if eff.ReadinessPath != "/ready" || eff.LivenessPath != "/live" {
@@ -219,6 +313,27 @@ func TestBuildDeploymentHardeningAndAutoscaling(t *testing.T) {
 	}
 }
 
+func TestImageVersionLabelSanitization(t *testing.T) {
+	tests := []struct {
+		image string
+		want  string
+	}{
+		{"ghcr.io/pliauga/app:0.1.0", "0.1.0"},
+		{"ghcr.io/pliauga/app:v1.0+build.1", "v1.0-build.1"},
+		{"ghcr.io/pliauga/app:---v1.0---", "v1.0"},
+		{"ghcr.io/pliauga/app:...", testVersionUnknown},
+		{"ghcr.io/pliauga/app", testVersionUnknown},
+		{"ghcr.io/pliauga/app@sha256:!!!", testVersionUnknown},
+		{"ghcr.io/pliauga/app:" + strings.Repeat("a", 80), strings.Repeat("a", 63)},
+		{"ghcr.io/pliauga/app:" + strings.Repeat("a", 62) + "-bbbb", strings.Repeat("a", 62)},
+	}
+	for _, tc := range tests {
+		if got := imageVersionLabel(tc.image); got != tc.want {
+			t.Errorf("imageVersionLabel(%q) = %q (len %d), want %q (len %d)", tc.image, got, len(got), tc.want, len(tc.want))
+		}
+	}
+}
+
 func TestBuildServiceAndNetworkPolicy(t *testing.T) {
 	app := baseApp()
 	eff := ApplyDefaults(app.Spec)
@@ -234,8 +349,36 @@ func TestBuildServiceAndNetworkPolicy(t *testing.T) {
 	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 2 {
 		t.Fatalf("expected gateway and monitoring ingress peers, got %+v", np.Spec.Ingress)
 	}
+	gwPeer := np.Spec.Ingress[0].From[0]
+	if gwPeer.NamespaceSelector == nil || gwPeer.NamespaceSelector.MatchLabels[labelNamespaceName] != GatewayNamespace ||
+		gwPeer.PodSelector == nil || gwPeer.PodSelector.MatchLabels[labelAppName] != "envoy" ||
+		gwPeer.PodSelector.MatchLabels[labelAppComponent] != "proxy" {
+		t.Fatalf("unexpected gateway ingress peer: %+v", gwPeer)
+	}
+	promPeer := np.Spec.Ingress[0].From[1]
+	if promPeer.NamespaceSelector == nil || promPeer.NamespaceSelector.MatchLabels[labelNamespaceName] != MonitoringNamespace ||
+		promPeer.PodSelector == nil || promPeer.PodSelector.MatchLabels[labelAppName] != "prometheus" {
+		t.Fatalf("unexpected prometheus ingress peer: %+v", promPeer)
+	}
+
 	if len(np.Spec.Egress) != 2 {
 		t.Fatalf("expected DNS + OTel egress rules when tracing enabled, got %d", len(np.Spec.Egress))
+	}
+	if len(np.Spec.Egress[0].To) != 1 {
+		t.Fatalf("expected narrowed DNS egress peer, got %+v", np.Spec.Egress[0].To)
+	}
+	dnsPeer := np.Spec.Egress[0].To[0]
+	if dnsPeer.NamespaceSelector == nil || dnsPeer.NamespaceSelector.MatchLabels[labelNamespaceName] != KubeSystemNamespace ||
+		dnsPeer.PodSelector == nil || dnsPeer.PodSelector.MatchLabels[labelK8sApp] != "kube-dns" {
+		t.Fatalf("unexpected DNS egress peer: %+v", dnsPeer)
+	}
+	if len(np.Spec.Egress[1].To) != 1 {
+		t.Fatalf("expected narrowed OTel egress peer, got %+v", np.Spec.Egress[1].To)
+	}
+	otelPeer := np.Spec.Egress[1].To[0]
+	if otelPeer.NamespaceSelector == nil || otelPeer.NamespaceSelector.MatchLabels[labelNamespaceName] != ObservabilityNamespace ||
+		otelPeer.PodSelector == nil || otelPeer.PodSelector.MatchLabels[labelAppName] != "opentelemetry-collector" {
+		t.Fatalf("unexpected OTel egress peer: %+v", otelPeer)
 	}
 
 	disabled := false
@@ -463,11 +606,34 @@ func TestMetricsHelpers(t *testing.T) {
 
 func TestCheckPolicyReportsAndApplyPolicyStatus(t *testing.T) {
 	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add corev1 scheme: %v", err)
+	}
 	if err := platformv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("add scheme: %v", err)
 	}
 
 	app := baseApp()
+	pod1 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      app.Name + "-abc123",
+			Namespace: app.Namespace,
+			Labels: map[string]string{
+				labelAppName:      app.Name,
+				labelAppManagedBy: FieldOwner,
+			},
+		},
+	}
+	pod2 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      app.Name + "-def456",
+			Namespace: app.Namespace,
+			Labels: map[string]string{
+				labelAppName:      app.Name,
+				labelAppManagedBy: FieldOwner,
+			},
+		},
+	}
 	gvk := schema.GroupVersionKind{Group: policyReportGroup, Version: policyReportVersion, Kind: "PolicyReport"}
 	report := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -477,20 +643,20 @@ func TestCheckPolicyReportsAndApplyPolicyStatus(t *testing.T) {
 			},
 			"results": []any{
 				map[string]any{
-					keyResult: "pass",
+					keyResult: testResultPass,
 					keyResources: []any{
 						map[string]any{keyKind: kindDeployment, keyName: app.Name},
-						map[string]any{keyKind: "Pod", keyName: app.Name + "-abc123"},
+						map[string]any{keyKind: kindPod, keyName: app.Name + "-abc123"},
 					},
 				},
 				map[string]any{
 					keyResult: "warn",
 					keyResources: []any{
-						map[string]any{keyKind: "Pod", keyName: app.Name + "-def456"},
+						map[string]any{keyKind: kindPod, keyName: app.Name + "-def456"},
 					},
 				},
 				map[string]any{
-					keyResult: "fail",
+					keyResult: testResultFail,
 					keyResources: []any{
 						map[string]any{keyKind: kindDeployment, keyName: "other-app"},
 					},
@@ -500,7 +666,7 @@ func TestCheckPolicyReportsAndApplyPolicyStatus(t *testing.T) {
 	}
 	report.SetGroupVersionKind(gvk)
 
-	cleanClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(report).Build()
+	cleanClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(report, pod1, pod2).Build()
 	ps, cond := CheckPolicyReports(context.Background(), cleanClient, app)
 	if ps == nil || !ps.Compliant || ps.PassCount != 1 || ps.WarnCount != 1 || ps.FailCount != 0 {
 		t.Fatalf("unexpected clean policy status: %+v", ps)
@@ -573,5 +739,102 @@ func TestCheckPolicyReportsAndApplyPolicyStatus(t *testing.T) {
 	_, condErr := CheckPolicyReports(context.Background(), errClient, app)
 	if condErr.Status != metav1.ConditionUnknown || condErr.Reason != reasonPolicyReportError {
 		t.Fatalf("unexpected error condition: %+v", condErr)
+	}
+}
+
+func TestPolicyReportsNoPrefixCollision(t *testing.T) {
+	const (
+		apiAppName = "api"
+		apiPodName = "api-7f8d9b-abc12"
+	)
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add corev1 scheme: %v", err)
+	}
+	if err := platformv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add app scheme: %v", err)
+	}
+
+	apiApp := &platformv1alpha1.App{
+		ObjectMeta: metav1.ObjectMeta{Name: apiAppName, Namespace: testNamespace, Generation: 1},
+		Spec:       platformv1alpha1.AppSpec{Image: testImage, Port: 8080, Owner: testOwner},
+	}
+	apiPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      apiPodName,
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				labelAppName:      apiAppName,
+				labelAppManagedBy: FieldOwner,
+			},
+		},
+	}
+	gatewayPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-gateway-7f8d9b-xyz99",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				labelAppName:      "api-gateway",
+				labelAppManagedBy: FieldOwner,
+			},
+		},
+	}
+	unmanagedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-unmanaged-12345",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				labelAppName:      apiAppName,
+				labelAppManagedBy: "helm",
+			},
+		},
+	}
+
+	gvk := schema.GroupVersionKind{Group: policyReportGroup, Version: policyReportVersion, Kind: "PolicyReport"}
+	report := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{keyName: "polr-collision", keyNamespace: testNamespace},
+			"results": []any{
+				map[string]any{
+					keyResult:    testResultPass,
+					keyResources: []any{map[string]any{keyKind: kindDeployment, keyName: apiAppName}},
+				},
+				map[string]any{
+					keyResult:    testResultPass,
+					keyResources: []any{map[string]any{keyKind: kindPod, keyName: apiPodName}},
+				},
+				map[string]any{
+					keyResult:    testResultFail,
+					keyResources: []any{map[string]any{keyKind: kindPod, keyName: "api-gateway-7f8d9b-xyz99"}},
+				},
+				map[string]any{
+					keyResult:    testResultFail,
+					keyResources: []any{map[string]any{keyKind: kindDeployment, keyName: "api-gateway"}},
+				},
+				map[string]any{
+					keyResult:    testResultFail,
+					keyResources: []any{map[string]any{keyKind: kindPod, keyName: "api-unmanaged-12345"}},
+				},
+				map[string]any{
+					keyResult:    testResultFail,
+					keyResources: []any{map[string]any{keyKind: kindPod, keyName: "api-missing-99999"}},
+				},
+				map[string]any{
+					keyResult:    testResultFail,
+					keyResources: []any{map[string]any{keyKind: kindPod, keyName: apiPodName, keyNamespace: "other"}},
+				},
+			},
+		},
+	}
+	report.SetGroupVersionKind(gvk)
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(report, apiPod, gatewayPod, unmanagedPod).Build()
+	ps, cond := CheckPolicyReports(context.Background(), c, apiApp)
+	if ps == nil || !ps.Compliant || ps.PassCount != 2 || ps.FailCount != 0 || ps.WarnCount != 0 {
+		t.Fatalf("expected api PolicyReport to exclude api-gateway/unmanaged/missing/other-ns pods, got %+v", ps)
+	}
+	if cond.Status != metav1.ConditionTrue || cond.Reason != reasonPolicyReportClean {
+		t.Fatalf("unexpected condition: %+v", cond)
 	}
 }

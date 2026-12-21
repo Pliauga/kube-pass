@@ -339,3 +339,265 @@ spec:
         limits:
           cpu: 200m
           memory: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-latest-tag-upper
+  namespace: dev
+  labels:
+    app.kubernetes.io/name: bad-latest-tag-upper
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  containers:
+    - name: app
+      image: ghcr.io/pliauga/sample-app:LATEST
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-ephemeral-latest
+  namespace: dev
+  labels:
+    app.kubernetes.io/name: bad-ephemeral-latest
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  containers:
+    - name: app
+      image: ghcr.io/pliauga/sample-app:0.1.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+  ephemeralContainers:
+    - name: debug
+      image: ghcr.io/pliauga/sample-app:latest
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-ephemeral-privileged
+  namespace: dev
+  labels:
+    app.kubernetes.io/name: bad-ephemeral-privileged
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  containers:
+    - name: app
+      image: ghcr.io/pliauga/sample-app:0.1.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+  ephemeralContainers:
+    - name: debug
+      image: ghcr.io/pliauga/sample-app:0.1.0
+      securityContext:
+        privileged: true
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-cap-sys-admin
+  namespace: dev
+  labels:
+    app.kubernetes.io/name: bad-cap-sys-admin
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  containers:
+    - name: app
+      image: ghcr.io/pliauga/sample-app:0.1.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - SYS_ADMIN
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-host-network
+  namespace: dev
+  labels:
+    app.kubernetes.io/name: bad-host-network
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  hostNetwork: true
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  containers:
+    - name: app
+      image: ghcr.io/pliauga/sample-app:0.1.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-host-path
+  namespace: dev
+  labels:
+    app.kubernetes.io/name: bad-host-path
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  volumes:
+    - name: host-sock
+      hostPath:
+        path: /var/run
+  containers:
+    - name: app
+      image: ghcr.io/pliauga/sample-app:0.1.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: prod-unsigned-init-pod
+  namespace: prod
+  labels:
+    app.kubernetes.io/name: prod-unsigned-init-pod
+    app.kubernetes.io/managed-by: kube-paas-operator
+    owner: platform-team
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+  initContainers:
+    - name: init
+      image: ghcr.io/pliauga/sample-app:0.1.0-unsigned
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+  containers:
+    - name: app
+      image: gcr.io/distroless/static-debian12:nonroot
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi

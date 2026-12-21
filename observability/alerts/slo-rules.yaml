@@ -6,34 +6,70 @@ groups:
   - name: kube-paas-slo-recording
     interval: 30s
     rules:
-      - record: job:http_latency_slo_slow_ratio:rate5m
+      - record: namespace_job:http_latency_slo_slow_ratio:rate5m
         expr: |
           1 - (
-            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[5m]))
+            sum by (namespace, job) (rate(http_request_duration_seconds_bucket{le="0.3"}[5m]))
             /
-            (sum(rate(http_request_duration_seconds_count[5m])) > 0)
+            (sum by (namespace, job) (rate(http_request_duration_seconds_count[5m])) > 0)
           )
-      - record: job:http_latency_slo_slow_ratio:rate30m
+      - record: namespace_job:http_latency_slo_slow_ratio:rate30m
         expr: |
           1 - (
-            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[30m]))
+            sum by (namespace, job) (rate(http_request_duration_seconds_bucket{le="0.3"}[30m]))
             /
-            (sum(rate(http_request_duration_seconds_count[30m])) > 0)
+            (sum by (namespace, job) (rate(http_request_duration_seconds_count[30m])) > 0)
           )
-      - record: job:http_latency_slo_slow_ratio:rate1h
+      - record: namespace_job:http_latency_slo_slow_ratio:rate1h
         expr: |
           1 - (
-            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[1h]))
+            sum by (namespace, job) (rate(http_request_duration_seconds_bucket{le="0.3"}[1h]))
             /
-            (sum(rate(http_request_duration_seconds_count[1h])) > 0)
+            (sum by (namespace, job) (rate(http_request_duration_seconds_count[1h])) > 0)
           )
-      - record: job:http_latency_slo_slow_ratio:rate6h
+      - record: namespace_job:http_latency_slo_slow_ratio:rate6h
         expr: |
           1 - (
-            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[6h]))
+            sum by (namespace, job) (rate(http_request_duration_seconds_bucket{le="0.3"}[6h]))
             /
-            (sum(rate(http_request_duration_seconds_count[6h])) > 0)
+            (sum by (namespace, job) (rate(http_request_duration_seconds_count[6h])) > 0)
           )
+      - record: namespace_job:http_availability_slo_ratio:rate5m
+        expr: |
+          (
+            sum by (namespace, job) (rate(http_requests_total{status!~"5.."}[5m]))
+            or
+            (0 * sum by (namespace, job) (rate(http_requests_total[5m])))
+          )
+          /
+          (sum by (namespace, job) (rate(http_requests_total[5m])) > 0)
+      - record: namespace_job:http_availability_slo_ratio:rate30m
+        expr: |
+          (
+            sum by (namespace, job) (rate(http_requests_total{status!~"5.."}[30m]))
+            or
+            (0 * sum by (namespace, job) (rate(http_requests_total[30m])))
+          )
+          /
+          (sum by (namespace, job) (rate(http_requests_total[30m])) > 0)
+      - record: namespace_job:http_availability_slo_ratio:rate1h
+        expr: |
+          (
+            sum by (namespace, job) (rate(http_requests_total{status!~"5.."}[1h]))
+            or
+            (0 * sum by (namespace, job) (rate(http_requests_total[1h])))
+          )
+          /
+          (sum by (namespace, job) (rate(http_requests_total[1h])) > 0)
+      - record: namespace_job:http_availability_slo_ratio:rate6h
+        expr: |
+          (
+            sum by (namespace, job) (rate(http_requests_total{status!~"5.."}[6h]))
+            or
+            (0 * sum by (namespace, job) (rate(http_requests_total[6h])))
+          )
+          /
+          (sum by (namespace, job) (rate(http_requests_total[6h])) > 0)
 
   - name: kube-paas-slo-alerts
     interval: 30s
@@ -42,27 +78,65 @@ groups:
       # Fast burn: 14.4x error budget burn rate -> 14.4 * 0.01 = 0.144.
       - alert: AppLatencySLOFastBurn
         expr: |
-          job:http_latency_slo_slow_ratio:rate5m > 0.144
-          and
-          job:http_latency_slo_slow_ratio:rate1h > 0.144
+          namespace_job:http_latency_slo_slow_ratio:rate5m > 0.144
+          and on (namespace, job)
+          namespace_job:http_latency_slo_slow_ratio:rate1h > 0.144
         for: 2m
         labels:
           severity: critical
           slo: latency-p99-300ms
         annotations:
-          summary: "Fast burn on HTTP latency SLO (99% < 300ms)"
+          summary: "Fast burn on HTTP latency SLO (99% < 300ms) for {{ $labels.namespace }}/{{ $labels.job }}"
           description: "Slow request ratio (>300ms) exceeded 14.4x burn rate (14.4%) over both 5m and 1h windows."
 
       # Slow burn: 6x error budget burn rate -> 6 * 0.01 = 0.06.
       - alert: AppLatencySLOSlowBurn
         expr: |
-          job:http_latency_slo_slow_ratio:rate30m > 0.06
-          and
-          job:http_latency_slo_slow_ratio:rate6h > 0.06
+          namespace_job:http_latency_slo_slow_ratio:rate30m > 0.06
+          and on (namespace, job)
+          namespace_job:http_latency_slo_slow_ratio:rate6h > 0.06
         for: 15m
         labels:
           severity: warning
           slo: latency-p99-300ms
         annotations:
-          summary: "Slow burn on HTTP latency SLO (99% < 300ms)"
+          summary: "Slow burn on HTTP latency SLO (99% < 300ms) for {{ $labels.namespace }}/{{ $labels.job }}"
           description: "Slow request ratio (>300ms) exceeded 6x burn rate (6%) over both 30m and 6h windows."
+
+      # SLO: 99.5% of HTTP requests return non-5xx responses (error budget = 0.5% = 0.005).
+      # Fast burn: 14.4x error budget burn rate -> 14.4 * 0.005 = 0.072.
+      - alert: AppAvailabilitySLOFastBurn
+        expr: |
+          (1 - namespace_job:http_availability_slo_ratio:rate5m) > 0.072
+          and on (namespace, job)
+          (1 - namespace_job:http_availability_slo_ratio:rate1h) > 0.072
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability-99.5
+        annotations:
+          summary: "Fast burn on HTTP availability SLO (99.5% non-5xx) for {{ $labels.namespace }}/{{ $labels.job }}"
+          description: "HTTP 5xx error ratio exceeded 14.4x burn rate (7.2%) over both 5m and 1h windows."
+
+      # Slow burn: 6x error budget burn rate -> 6 * 0.005 = 0.03.
+      - alert: AppAvailabilitySLOSlowBurn
+        expr: |
+          (1 - namespace_job:http_availability_slo_ratio:rate30m) > 0.03
+          and on (namespace, job)
+          (1 - namespace_job:http_availability_slo_ratio:rate6h) > 0.03
+        for: 15m
+        labels:
+          severity: warning
+          slo: availability-99.5
+        annotations:
+          summary: "Slow burn on HTTP availability SLO (99.5% non-5xx) for {{ $labels.namespace }}/{{ $labels.job }}"
+          description: "HTTP 5xx error ratio exceeded 6x burn rate (3%) over both 30m and 6h windows."
+
+      - alert: AppMetricsAbsent
+        expr: absent(http_requests_total)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Application HTTP request metrics are absent"
+          description: "No http_requests_total series have been scraped for 5m."

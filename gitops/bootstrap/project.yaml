@@ -6,7 +6,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-10"
 spec:
-  description: kube-paas platform and application environments
+  description: kube-paas platform infrastructure components
   sourceRepos:
     - https://github.com/Pliauga/kube-paas.git
   destinations:
@@ -21,10 +21,6 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: observability
     - server: https://kubernetes.default.svc
-      namespace: dev
-    - server: https://kubernetes.default.svc
-      namespace: prod
-    - server: https://kubernetes.default.svc
       namespace: argocd
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
@@ -37,8 +33,31 @@ spec:
       kind: GatewayClass
     - group: ""
       kind: Namespace
-    - group: kyverno.io
-      kind: ClusterPolicy
+    - group: policies.kyverno.io
+      kind: ValidatingPolicy
+    - group: policies.kyverno.io
+      kind: ImageValidatingPolicy
   namespaceResourceWhitelist:
     - group: "*"
       kind: "*"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: kube-paas-tenants
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: kube-paas tenant application environments
+  sourceRepos:
+    - https://github.com/Pliauga/kube-paas.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: dev
+    - server: https://kubernetes.default.svc
+      namespace: prod
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: platform.pliauga.dev
+      kind: App

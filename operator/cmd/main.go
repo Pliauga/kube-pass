@@ -86,7 +86,7 @@ func main() {
 	flag.BoolVar(&watchPolicyReports, "watch-policy-reports", false,
 		"Enable optional read-only PolicyReport status checks (ADR-0010).")
 	opts := zap.Options{
-		Development: true,
+		Development: false,
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
