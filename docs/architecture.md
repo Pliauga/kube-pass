@@ -1,9 +1,9 @@
 # kube-paas Architecture
 
-> **Status:** Draft v1 (derived from [kube-paas-project-brief.md](../kube-paas-project-brief.md))
+> **Status:** Implemented (P0–P6 verified on `kind` 2026-12-21)
 > **License:** Apache-2.0
 > **Owner / API group:** GitHub owner `Pliauga`; OCI registry `ghcr.io/pliauga/...` (lowercase required by OCI/GHCR); API group `platform.pliauga.dev` (DNS-1123 lowercase). Keep these centralized in `Makefile` (`OWNER`, `REGISTRY`, `API_GROUP`).
-> **Version notice:** Tool and chart versions are intentionally unpinned in this design doc and MUST be verified against live registries and deprecation notices during Phase 0 (`AGENTS.md` / Brief §9) rather than copied from memory.
+> **Verified versions (2026-12-21):** `kind` `v0.33.0` (`kindest/node:v1.37.0`), `kubebuilder` `v4.16.0` (`controller-runtime v0.25.0`), Envoy Gateway `1.10.1`, Argo CD `10.20.12` (`v3.6.6`), Kyverno `3.10.0` (`v1.20.0`, `policies.kyverno.io/v1`), `kube-prometheus-stack` `96.9.1`, Tempo `1.24.4` (`2.9.0`), OTel Collector `0.185.0` (`0.167.0`). Measured 3-node full-stack steady-state RAM: **`5.21 GiB / 7.75 GiB`**.
 
 ---
 

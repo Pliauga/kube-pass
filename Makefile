@@ -12,7 +12,7 @@ KUBE_PROM_STACK_VERSION ?= 96.9.1
 TEMPO_VERSION          ?= 1.24.4
 OTEL_COLLECTOR_VERSION ?= 0.185.0
 
-.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 test-e2e lint test verify-fast verify up down demo
+.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 test-e2e lint test verify-fast verify up down demo
 
 help:
 	@echo "kube-paas targets:"
@@ -23,6 +23,8 @@ help:
 	@echo "  contract-3   Syntax-check scripts and validate GitOps manifests offline"
 	@echo "  contract-4   Run Kyverno policy tests and offline policy demo checks"
 	@echo "  contract-5   Validate Grafana dashboards, SLO burn-rate rules, and trace script"
+	@echo "  contract-6   Check failure-modes, runbook, and README polish requirements"
+	@echo "  contract-7   Check P7 stretch cost dashboard panel and Terraform formatting"
 	@echo "  test-e2e     Run live kind e2e tests (requires cluster + images)"
 	@echo "  lint         Run linters on implemented Go modules"
 	@echo "  test         Run tests on implemented Go modules"
@@ -72,6 +74,21 @@ contract-5:
 	promtool check rules observability/alerts/slo-rules.yaml
 	bash -n hack/scripts/check_trace_e2e.sh
 
+contract-6:
+	test -s docs/failure-modes.md
+	test -s docs/runbook.md
+	grep -qi "operator killed" docs/failure-modes.md
+	grep -qi "bad image" docs/failure-modes.md
+	grep -qi "policy violation" docs/failure-modes.md
+	grep -qi "kindnet" docs/failure-modes.md
+	grep -q "make up" README.md
+	grep -q "make demo" README.md
+
+contract-7:
+	jq -e '.panels | length >= 8' observability/dashboards/app-golden-signals.json
+	terraform -chdir=terraform fmt -check
+	test -s terraform/README.md
+
 test-e2e:
 	go -C operator test -count=1 -tags=e2e -run TestAppE2E -v ./test/e2e/...
 
@@ -83,7 +100,7 @@ test:
 	go -C sample-app test -count=1 -race -cover ./...
 	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -cover ./api/... ./internal/controller/...
 
-verify-fast: contract-0 contract-1b contract-2 contract-3 contract-4 contract-5 lint
+verify-fast: contract-0 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 lint
 
 verify: verify-fast
 

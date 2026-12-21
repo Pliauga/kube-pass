@@ -21,9 +21,19 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	platformv1alpha1 "github.com/Pliauga/kube-paas/operator/api/v1alpha1"
+)
+
+const (
+	keyCostTier = "cost_tier"
+
+	metricAppInfo                 = "kube_paas_app_info"
+	metricAppReady                = "kube_paas_app_ready"
+	metricAppRequestedCPUCores    = "kube_paas_app_requested_cpu_cores"
+	metricAppRequestedMemoryBytes = "kube_paas_app_requested_memory_bytes"
 )
 
 var (
@@ -31,18 +41,34 @@ var (
 
 	appInfoGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "kube_paas_app_info",
+			Name: metricAppInfo,
 			Help: "Informational metric describing each reconciled App resource.",
 		},
-		[]string{keyNamespace, keyApp, "owner", "cost_tier"},
+		[]string{keyNamespace, keyApp, labelOwner, keyCostTier},
 	)
 
 	appReadyGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "kube_paas_app_ready",
+			Name: metricAppReady,
 			Help: "Indicates whether an App is Ready (1) or not Ready (0).",
 		},
 		[]string{keyNamespace, keyApp},
+	)
+
+	appRequestedCPUCoresGauge = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: metricAppRequestedCPUCores,
+			Help: "Total requested CPU cores for a reconciled App across its desired replicas.",
+		},
+		[]string{keyNamespace, keyApp, labelOwner, keyCostTier},
+	)
+
+	appRequestedMemoryBytesGauge = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: metricAppRequestedMemoryBytes,
+			Help: "Total requested memory in bytes for a reconciled App across its desired replicas.",
+		},
+		[]string{keyNamespace, keyApp, labelOwner, keyCostTier},
 	)
 
 	appDeprovisionsTotal = prometheus.NewCounterVec(
@@ -72,6 +98,8 @@ func registerMetrics() {
 		ctrlmetrics.Registry.MustRegister(
 			appInfoGauge,
 			appReadyGauge,
+			appRequestedCPUCoresGauge,
+			appRequestedMemoryBytesGauge,
 			appDeprovisionsTotal,
 			reconcileDurationSeconds,
 		)
@@ -83,12 +111,17 @@ func RecordReconcile(result string, dur time.Duration) {
 	reconcileDurationSeconds.WithLabelValues(result).Observe(dur.Seconds())
 }
 
-// RecordAppStatus updates informational and readiness gauges for a reconciled App.
+// RecordAppStatus updates informational, readiness, and resource cost gauges for a reconciled App.
 func RecordAppStatus(app *platformv1alpha1.App, eff EffectiveAppSpec, ready bool) {
-	appInfoGauge.DeletePartialMatch(prometheus.Labels{
+	recordAppStatus(app, eff, ready, eff.EffectiveMinReplicaNum)
+}
+
+func recordAppStatus(app *platformv1alpha1.App, eff EffectiveAppSpec, ready bool, replicas int32) {
+	match := prometheus.Labels{
 		keyNamespace: app.Namespace,
 		keyApp:       app.Name,
-	})
+	}
+	appInfoGauge.DeletePartialMatch(match)
 	appInfoGauge.WithLabelValues(app.Namespace, app.Name, eff.Owner, eff.CostTier).Set(1)
 
 	readyVal := 0.0
@@ -96,6 +129,26 @@ func RecordAppStatus(app *platformv1alpha1.App, eff EffectiveAppSpec, ready bool
 		readyVal = 1.0
 	}
 	appReadyGauge.WithLabelValues(app.Namespace, app.Name).Set(readyVal)
+
+	cpuCores, memBytes := requestedResources(eff, replicas)
+	appRequestedCPUCoresGauge.DeletePartialMatch(match)
+	appRequestedCPUCoresGauge.WithLabelValues(app.Namespace, app.Name, eff.Owner, eff.CostTier).Set(cpuCores)
+
+	appRequestedMemoryBytesGauge.DeletePartialMatch(match)
+	appRequestedMemoryBytesGauge.WithLabelValues(app.Namespace, app.Name, eff.Owner, eff.CostTier).Set(memBytes)
+}
+
+func requestedResources(eff EffectiveAppSpec, replicas int32) (cpuCores, memBytes float64) {
+	if replicas <= 0 {
+		return 0, 0
+	}
+	if qty, ok := eff.Resources.Requests[corev1.ResourceCPU]; ok {
+		cpuCores = float64(qty.MilliValue()) / 1000.0 * float64(replicas)
+	}
+	if qty, ok := eff.Resources.Requests[corev1.ResourceMemory]; ok {
+		memBytes = float64(qty.Value()) * float64(replicas)
+	}
+	return cpuCores, memBytes
 }
 
 // RecordDeprovision increments the deprovisioning counter for a namespace.
@@ -105,9 +158,12 @@ func RecordDeprovision(namespace string) {
 
 // DeleteAppMetrics removes per-App gauge series after deletion completes.
 func DeleteAppMetrics(app *platformv1alpha1.App) {
-	appInfoGauge.DeletePartialMatch(prometheus.Labels{
+	match := prometheus.Labels{
 		keyNamespace: app.Namespace,
 		keyApp:       app.Name,
-	})
+	}
+	appInfoGauge.DeletePartialMatch(match)
 	appReadyGauge.DeleteLabelValues(app.Namespace, app.Name)
+	appRequestedCPUCoresGauge.DeletePartialMatch(match)
+	appRequestedMemoryBytesGauge.DeletePartialMatch(match)
 }

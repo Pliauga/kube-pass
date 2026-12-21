@@ -304,6 +304,89 @@
       ],
       "title": "App Readiness",
       "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "CPU cores"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "Memory (bytes)"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (namespace, app, owner, cost_tier) (kube_paas_app_requested_cpu_cores)",
+          "legendFormat": "CPU {{namespace}}/{{app}} ({{owner}}, {{cost_tier}})",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (namespace, app, owner, cost_tier) (kube_paas_app_requested_memory_bytes)",
+          "legendFormat": "Memory {{namespace}}/{{app}} ({{owner}}, {{cost_tier}})",
+          "refId": "B"
+        }
+      ],
+      "title": "Estimated App Resource Requests (Cost Allocation)",
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",

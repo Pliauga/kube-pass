@@ -1,8 +1,8 @@
 # kube-paas
 
-> **Status:** Architecture Complete (Phase 0 bootstrap pending) | **License:** Apache-2.0
+> **Status:** Phases 0–6 Complete (verified live on 3-node `kind` cluster) | **License:** Apache-2.0 | **Operator Coverage:** `89.0%` (`internal/controller`) | **Full-Stack RAM:** `5.21 GiB`
 
-A portfolio-grade, laptop-runnable **"platform in a repo"** on Kubernetes built around a **custom Go operator** (`platform.pliauga.dev/v1alpha1`, kind `App`). Declare an application in ~20 lines of YAML; the operator reconciles a hardened Deployment, Service, Envoy Gateway `HTTPRoute`, HPA, NetworkPolicy, `ServiceMonitor`, and `PodDisruptionBudget` — wired into Argo CD GitOps, Kyverno policy-as-code, Prometheus/Grafana/Tempo observability, and a signed supply-chain CI pipeline.
+A portfolio-grade, laptop-runnable **"platform in a repo"** on Kubernetes built around a **custom Go operator** (`platform.pliauga.dev/v1alpha1`, kind `App`). Declare an application in ~20 lines of YAML; the operator reconciles a hardened Deployment, Service, Envoy Gateway `HTTPRoute`, HPA, NetworkPolicy, `ServiceMonitor`, and `PodDisruptionBudget` — wired into Argo CD GitOps, Kyverno `policies.kyverno.io/v1` policy-as-code, Prometheus/Grafana/Tempo observability, and a signed supply-chain CI pipeline.
 
 *GitHub owner: `Pliauga` (lowercase `pliauga` used in GHCR `ghcr.io/pliauga/...` and DNS-1123 API group `platform.pliauga.dev`).*
 
@@ -42,32 +42,34 @@ See the full architecture specification in [`docs/architecture.md`](./docs/archi
 1. **Cost visibility** (labels + Prometheus gauges + Grafana panel — zero extra cluster RAM)
 2. **Terraform overlay** for EKS/GKE in `terraform/` (optional, zero laptop impact)
 
-## Planned Quickstart (Post-Phase 3 / Phase 6)
+## Quickstart (Verified on `kind` v0.33.0 / k8s v1.37.0)
 
-Prerequisites: Docker (8–10 GB RAM allocated on a 16 GB laptop), `kind`, `kubectl`, `helm`.
+Prerequisites: Docker (8 GB RAM allocated on a 16 GB laptop), `kind`, `kubectl`, `helm`.
 
 ```bash
 git clone https://github.com/Pliauga/kube-paas.git
 cd kube-paas
-make up     # create 3-node kind cluster, bootstrap Argo CD + Envoy Gateway + Kyverno + monitoring + operator
-make demo   # wait for App/hello Ready, curl --resolve hello.local:80:127.0.0.1 http://hello.local/
-make test   # unit + envtest integration tests
-make down   # tear down kind cluster
+make up       # create 3-node kind cluster, build/load local images, bootstrap Envoy Gateway + Argo CD + operator + dev App
+make demo     # wait for App/hello Ready=True, verify HTTP 200 on http://hello.local:80/
+make verify   # run Contracts 0..6 (unit, envtest >=80%, kubeconform, kyverno test 28/28, promtool, golangci-lint)
+make test-e2e # live kind e2e test (TestAppE2E)
+make down     # tear down kind cluster
 ```
 
-Target cold-start budget: **< 10 minutes** (steady-state cluster RAM: **~3.1–4.6 GB** with lean `values-kind.yaml`).
+**Measured local footprint:** 3-node full stack (`kind` + Envoy Gateway `1.10.1` + Argo CD `10.20.12` + Kyverno `3.10.0` + `kube-prometheus-stack` `96.9.1` + Tempo `1.24.4` + OTel Collector `0.185.0` + operator + sample-app) = **`5.21 GiB / 7.75 GiB`**. *(Add a recorded demo GIF here once captured on your terminal.)*
 
 ## Documentation & Orchestration Map
 
 | File | Purpose |
 | :--- | :--- |
-| [`docs/architecture.md`](./docs/architecture.md) | Complete system design: diagrams, CRD schema, controller design, GitOps, threat model, CI/CD, resource budget, risks, Approvals Block |
-| [`DECISIONS.md`](./DECISIONS.md) | Index of ADRs 0001–0010 and MADR template |
+| [`docs/architecture.md`](./docs/architecture.md) | Complete system design: diagrams, CRD schema, controller design, GitOps, threat model, CI/CD, resource budget, risks |
+| [`docs/failure-modes.md`](./docs/failure-modes.md) | Live-drilled failure modes (operator killed, bad image, policy violation) + `kindnet` `NetworkPolicy` & Envoy Gateway caveats |
+| [`docs/runbook.md`](./docs/runbook.md) | Day-2 ops: port-forwards, password retrieval, drift checks, tracing verification, RAM check |
+| [`docs/policy-demos/README.md`](./docs/policy-demos/README.md) | 6 failing manifests + expected Kyverno `policies.kyverno.io/v1` admission denials |
+| [`DECISIONS.md`](./DECISIONS.md) | Index of ADRs 0001–0010 (all `Accepted`) |
 | [`ORCHESTRATOR.md`](./ORCHESTRATOR.md) | Phase state machine P0–P7, timeboxes, parallel disjoint-scope rules, checklist |
 | [`HANDOFF_CONTRACTS.md`](./HANDOFF_CONTRACTS.md) | Exact-path `make contract-N` gates from P0 to P7 |
 | [`EXPERT_PROMPTS.md`](./EXPERT_PROMPTS.md) | `JOB.md`-compliant dispatch envelope and P1–P7 prompts |
-| [`HANDOFF_TEMPLATE.md`](./HANDOFF_TEMPLATE.md) | Session-to-session handoff template |
-| [`kube-paas-project-brief.md`](./kube-paas-project-brief.md) | Original source brief |
 | [`AGENTS.md`](./AGENTS.md) / [`JOB.md`](./JOB.md) | Governance contracts (locked read-only; never edit) |
 
 ## What I'd Do Next (Beyond v0.1.0)

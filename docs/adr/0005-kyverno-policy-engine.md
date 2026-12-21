@@ -1,6 +1,6 @@
 # ADR-0005: Kyverno vs OPA Gatekeeper for Policy-as-Code
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Resolves:** Brief §3, §5.2, §8 (policy engine)
 
@@ -10,7 +10,9 @@ The platform enforces six admission guardrails (no `:latest`, no privileged/root
 
 ## Decision
 
-Use **Kyverno** with `ClusterPolicy` manifests in `policies/kyverno/`, unit tests in `policies/tests/` executed via `kyverno test`, and failing demonstration fixtures in `docs/policy-demos/`. Scale admission controller to 1 replica in `kind` values to fit the laptop memory budget.
+Use **Kyverno** (`v1.20.0`, chart `3.10.0`) with `policies.kyverno.io/v1` `ValidatingPolicy` (5 baseline policies) and `ImageValidatingPolicy` (`verify-image-signatures-prod`) manifests in `policies/kyverno/`, unit tests in `policies/tests/` executed via `kyverno test`, and failing demonstration fixtures in `docs/policy-demos/`. Scale admission controller to 1 replica in `kind` values to fit the laptop memory budget.
+
+*Implementation note (2026-12-21):* Kyverno `v1.20.0` removed execution of legacy `kyverno.io/v1` `ClusterPolicy`; all 6 policies use the current `policies.kyverno.io/v1` CEL-based types.
 
 ## Alternatives Considered
 

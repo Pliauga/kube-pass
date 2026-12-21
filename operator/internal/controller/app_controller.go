@@ -182,7 +182,11 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	RecordAppStatus(&app, eff, nextStatus.Phase == platformv1alpha1.PhaseReady)
+	replicas := nextStatus.DesiredReplicas
+	if replicas == 0 && eff.EffectiveMinReplicaNum > 0 {
+		replicas = eff.EffectiveMinReplicaNum
+	}
+	recordAppStatus(&app, eff, nextStatus.Phase == platformv1alpha1.PhaseReady, replicas)
 	log.Info("reconciled App", "phase", nextStatus.Phase, "managedResources", len(managed))
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
