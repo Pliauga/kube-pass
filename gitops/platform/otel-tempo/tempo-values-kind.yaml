@@ -1,0 +1,37 @@
+# Lean kind values for grafana/tempo (1.24.4, single binary).
+# Tuned for a 16 GB developer laptop.
+fullnameOverride: tempo
+replicas: 1
+
+tempo:
+  retention: 6h
+  memBallastSizeMbs: 128
+  metricsGenerator:
+    enabled: false
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+  storage:
+    trace:
+      backend: local
+      local:
+        path: /var/tempo/traces
+      wal:
+        path: /var/tempo/wal
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+persistence:
+  enabled: false
+
+serviceMonitor:
+  enabled: false

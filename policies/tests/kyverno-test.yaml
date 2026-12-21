@@ -1,0 +1,121 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: kube-paas-kyverno-policies
+policies:
+  - ../kyverno/disallow-latest-tag.yaml
+  - ../kyverno/disallow-privileged-root.yaml
+  - ../kyverno/require-resources.yaml
+  - ../kyverno/require-standard-labels.yaml
+  - ../kyverno/restrict-image-registries.yaml
+  - ../kyverno/verify-image-signatures-prod.yaml
+resources:
+  - resources.yaml
+results:
+  # disallow-latest-tag
+  - policy: disallow-latest-tag
+    resources:
+      - good-pod-dev
+      - good-distroless-pod
+      - good-digest-pod
+    kind: Pod
+    result: pass
+  - policy: disallow-latest-tag
+    resources:
+      - bad-no-tag
+      - bad-registry-port-no-tag
+      - bad-latest-tag
+    kind: Pod
+    result: fail
+  - policy: disallow-latest-tag
+    resources:
+      - platform-pod
+    kind: Pod
+    result: skip
+
+  # disallow-privileged-root
+  - policy: disallow-privileged-root
+    resources:
+      - good-pod-dev
+      - good-distroless-pod
+      - good-digest-pod
+    kind: Pod
+    result: pass
+  - policy: disallow-privileged-root
+    resources:
+      - bad-privileged-root
+    kind: Pod
+    result: fail
+  - policy: disallow-privileged-root
+    resources:
+      - platform-pod
+    kind: Pod
+    result: skip
+
+  # require-resources
+  - policy: require-resources
+    resources:
+      - good-pod-dev
+      - good-distroless-pod
+      - good-digest-pod
+    kind: Pod
+    result: pass
+  - policy: require-resources
+    resources:
+      - bad-missing-resources
+    kind: Pod
+    result: fail
+  - policy: require-resources
+    resources:
+      - platform-pod
+    kind: Pod
+    result: skip
+
+  # require-standard-labels
+  - policy: require-standard-labels
+    resources:
+      - good-pod-dev
+      - good-distroless-pod
+      - good-digest-pod
+    kind: Pod
+    result: pass
+  - policy: require-standard-labels
+    resources:
+      - bad-missing-labels
+    kind: Pod
+    result: fail
+  - policy: require-standard-labels
+    resources:
+      - platform-pod
+    kind: Pod
+    result: skip
+
+  # restrict-image-registries
+  - policy: restrict-image-registries
+    resources:
+      - good-pod-dev
+      - good-distroless-pod
+      - good-digest-pod
+    kind: Pod
+    result: pass
+  - policy: restrict-image-registries
+    resources:
+      - bad-untrusted-registry
+    kind: Pod
+    result: fail
+  - policy: restrict-image-registries
+    resources:
+      - platform-pod
+    kind: Pod
+    result: skip
+
+  # verify-image-signatures-prod
+  # Offline assertion: unsigned tag-only ghcr.io/pliauga/* image in prod fails
+  # digest/signature enforcement. Live Fulcio/Rekor verification of signed
+  # digest-pinned images runs against the cluster or with registry access.
+  - policy: verify-image-signatures-prod
+    rule: verify-image-signatures-prod
+    resources:
+      - prod-unsigned-pod
+    kind: Pod
+    result: fail

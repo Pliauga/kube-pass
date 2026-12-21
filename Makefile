@@ -5,10 +5,14 @@ API_GROUP    ?= platform.$(OWNER_LC).dev
 CLUSTER_NAME ?= kube-paas
 HTTP_PORT             ?= 80
 HTTPS_PORT            ?= 443
-ENVOY_GATEWAY_VERSION ?= 1.10.1
-ARGOCD_VERSION        ?= 10.20.12
+ENVOY_GATEWAY_VERSION  ?= 1.10.1
+ARGOCD_VERSION         ?= 10.20.12
+KYVERNO_VERSION        ?= 3.10.0
+KUBE_PROM_STACK_VERSION ?= 96.9.1
+TEMPO_VERSION          ?= 1.24.4
+OTEL_COLLECTOR_VERSION ?= 0.185.0
 
-.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 test-e2e lint test verify-fast verify up down demo
+.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 test-e2e lint test verify-fast verify up down demo
 
 help:
 	@echo "kube-paas targets:"
@@ -17,6 +21,8 @@ help:
 	@echo "  contract-1b  Vet, test (race), and build sample-app"
 	@echo "  contract-2   Vet, test (race + envtest + >=80% coverage), and verify operator RBAC/manifests"
 	@echo "  contract-3   Syntax-check scripts and validate GitOps manifests offline"
+	@echo "  contract-4   Run Kyverno policy tests and offline policy demo checks"
+	@echo "  contract-5   Validate Grafana dashboards, SLO burn-rate rules, and trace script"
 	@echo "  test-e2e     Run live kind e2e tests (requires cluster + images)"
 	@echo "  lint         Run linters on implemented Go modules"
 	@echo "  test         Run tests on implemented Go modules"
@@ -55,6 +61,17 @@ contract-3:
 	bash -n hack/scripts/bootstrap.sh hack/scripts/demo.sh hack/scripts/check_gitops.sh
 	./hack/scripts/check_gitops.sh
 
+contract-4:
+	kyverno test policies/tests/
+	bash -n hack/scripts/verify_policy_demos.sh
+	./hack/scripts/verify_policy_demos.sh
+
+contract-5:
+	jq -e '.panels | length >= 6' observability/dashboards/operator-health.json
+	jq -e '.panels | length >= 6' observability/dashboards/app-golden-signals.json
+	promtool check rules observability/alerts/slo-rules.yaml
+	bash -n hack/scripts/check_trace_e2e.sh
+
 test-e2e:
 	go -C operator test -count=1 -tags=e2e -run TestAppE2E -v ./test/e2e/...
 
@@ -66,7 +83,7 @@ test:
 	go -C sample-app test -count=1 -race -cover ./...
 	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -cover ./api/... ./internal/controller/...
 
-verify-fast: contract-0 contract-1b contract-2 contract-3 lint
+verify-fast: contract-0 contract-1b contract-2 contract-3 contract-4 contract-5 lint
 
 verify: verify-fast
 

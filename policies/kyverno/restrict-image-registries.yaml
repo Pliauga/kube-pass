@@ -1,0 +1,35 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: restrict-image-registries
+  annotations:
+    policies.kyverno.io/title: Restrict Image Registries
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Restricts container images in app namespaces to approved registries:
+      ghcr.io/pliauga/* and gcr.io/distroless/*.
+spec:
+  validationActions:
+    - Deny
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: app-namespaces
+      expression: "object.metadata.namespace in ['dev', 'prod']"
+  validations:
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])).all(c,
+          c.image.startsWith('ghcr.io/pliauga/') ||
+          c.image.startsWith('gcr.io/distroless/')
+        )
+      message: >-
+        Images must come from an approved registry (ghcr.io/pliauga/* or gcr.io/distroless/*).

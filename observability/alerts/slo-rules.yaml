@@ -1,0 +1,68 @@
+# Standalone Prometheus alerting and recording rules checked directly with:
+#   promtool check rules observability/alerts/slo-rules.yaml
+# When deploying via kube-prometheus-stack, wrap these groups in a
+# monitoring.coreos.com/v1 PrometheusRule manifest.
+groups:
+  - name: kube-paas-slo-recording
+    interval: 30s
+    rules:
+      - record: job:http_latency_slo_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[5m]))
+            /
+            (sum(rate(http_request_duration_seconds_count[5m])) > 0)
+          )
+      - record: job:http_latency_slo_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[30m]))
+            /
+            (sum(rate(http_request_duration_seconds_count[30m])) > 0)
+          )
+      - record: job:http_latency_slo_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[1h]))
+            /
+            (sum(rate(http_request_duration_seconds_count[1h])) > 0)
+          )
+      - record: job:http_latency_slo_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{le="0.3"}[6h]))
+            /
+            (sum(rate(http_request_duration_seconds_count[6h])) > 0)
+          )
+
+  - name: kube-paas-slo-alerts
+    interval: 30s
+    rules:
+      # SLO: 99% of HTTP requests complete under 300ms (error budget = 1% = 0.01).
+      # Fast burn: 14.4x error budget burn rate -> 14.4 * 0.01 = 0.144.
+      - alert: AppLatencySLOFastBurn
+        expr: |
+          job:http_latency_slo_slow_ratio:rate5m > 0.144
+          and
+          job:http_latency_slo_slow_ratio:rate1h > 0.144
+        for: 2m
+        labels:
+          severity: critical
+          slo: latency-p99-300ms
+        annotations:
+          summary: "Fast burn on HTTP latency SLO (99% < 300ms)"
+          description: "Slow request ratio (>300ms) exceeded 14.4x burn rate (14.4%) over both 5m and 1h windows."
+
+      # Slow burn: 6x error budget burn rate -> 6 * 0.01 = 0.06.
+      - alert: AppLatencySLOSlowBurn
+        expr: |
+          job:http_latency_slo_slow_ratio:rate30m > 0.06
+          and
+          job:http_latency_slo_slow_ratio:rate6h > 0.06
+        for: 15m
+        labels:
+          severity: warning
+          slo: latency-p99-300ms
+        annotations:
+          summary: "Slow burn on HTTP latency SLO (99% < 300ms)"
+          description: "Slow request ratio (>300ms) exceeded 6x burn rate (6%) over both 30m and 6h windows."

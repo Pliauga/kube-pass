@@ -1,0 +1,149 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  SAMPLE_APP_IMAGE: ghcr.io/pliauga/sample-app
+  OPERATOR_IMAGE: ghcr.io/pliauga/kube-paas-operator
+
+jobs:
+  release-and-promote:
+    name: Build release, attest SBOM, and open prod promotion PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@v3.7.0
+      - uses: anchore/sbom-action/download-syft@v0.17.9
+
+      - name: Derive release version
+        id: version
+        run: |
+          echo "tag=${GITHUB_REF_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "semver=${GITHUB_REF_NAME#v}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch sample-app
+        id: build-sample-app
+        uses: docker/build-push-action@v6
+        with:
+          context: sample-app
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.SAMPLE_APP_IMAGE }}:${{ steps.version.outputs.tag }}
+            ${{ env.SAMPLE_APP_IMAGE }}:${{ steps.version.outputs.semver }}
+
+      - name: Build and push multi-arch operator
+        id: build-operator
+        uses: docker/build-push-action@v6
+        with:
+          context: operator
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.OPERATOR_IMAGE }}:${{ steps.version.outputs.tag }}
+            ${{ env.OPERATOR_IMAGE }}:${{ steps.version.outputs.semver }}
+
+      - name: Generate SPDX SBOMs with Syft
+        run: |
+          syft "${SAMPLE_APP_IMAGE}@${{ steps.build-sample-app.outputs.digest }}" -o spdx-json=sample-app-${{ steps.version.outputs.tag }}.spdx.json
+          syft "${OPERATOR_IMAGE}@${{ steps.build-operator.outputs.digest }}" -o spdx-json=operator-${{ steps.version.outputs.tag }}.spdx.json
+
+      - name: Sign release images and attest SPDX SBOMs keyless with cosign
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign --yes "${SAMPLE_APP_IMAGE}@${{ steps.build-sample-app.outputs.digest }}"
+          cosign sign --yes "${OPERATOR_IMAGE}@${{ steps.build-operator.outputs.digest }}"
+          cosign attest --yes --type spdxjson \
+            --predicate "sample-app-${{ steps.version.outputs.tag }}.spdx.json" \
+            "${SAMPLE_APP_IMAGE}@${{ steps.build-sample-app.outputs.digest }}"
+          cosign attest --yes --type spdxjson \
+            --predicate "operator-${{ steps.version.outputs.tag }}.spdx.json" \
+            "${OPERATOR_IMAGE}@${{ steps.build-operator.outputs.digest }}"
+
+      - name: Generate changelog
+        run: |
+          prev_tag="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || echo "")"
+          {
+            echo "## Release ${GITHUB_REF_NAME}"
+            echo ""
+            echo "### Images"
+            echo "- \`${SAMPLE_APP_IMAGE}:${GITHUB_REF_NAME}\` (\`${{ steps.build-sample-app.outputs.digest }}\`)"
+            echo "- \`${OPERATOR_IMAGE}:${GITHUB_REF_NAME}\` (\`${{ steps.build-operator.outputs.digest }}\`)"
+            echo ""
+            echo "### Changes"
+            if [ -n "${prev_tag}" ]; then
+              git log --pretty=format:"- %s (%h)" "${prev_tag}..${GITHUB_REF_NAME}"
+            else
+              git log --pretty=format:"- %s (%h)" -n 20 "${GITHUB_REF_NAME}"
+            fi
+          } > release-notes.md
+
+      - name: Create GitHub Release with SBOM artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md \
+            "sample-app-${{ steps.version.outputs.tag }}.spdx.json" \
+            "operator-${{ steps.version.outputs.tag }}.spdx.json"
+
+      - name: Update prod overlay kustomization
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_DIGEST: ${{ steps.build-sample-app.outputs.digest }}
+        run: |
+          python3 - <<'PY'
+          import os, yaml
+
+          path = "gitops/apps/overlays/prod/kustomization.yaml"
+          tag = os.environ["RELEASE_TAG"]
+          digest = os.environ["RELEASE_DIGEST"]
+          with open(path, encoding="utf-8") as f:
+              data = yaml.safe_load(f)
+
+          data["images"] = [
+              {
+                  "name": "ghcr.io/pliauga/sample-app",
+                  "newName": "ghcr.io/pliauga/sample-app",
+                  "newTag": tag,
+                  "digest": digest,
+              }
+          ]
+          with open(path, "w", encoding="utf-8") as f:
+              yaml.safe_dump(data, f, sort_keys=False)
+          PY
+
+      - name: Open prod promotion PR
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: "release/promote-prod-${{ steps.version.outputs.tag }}"
+          title: "chore(prod): promote sample-app to ${{ steps.version.outputs.tag }}"
+          commit-message: "chore(prod): promote sample-app to ${{ steps.version.outputs.tag }}"
+          body: |
+            Promotes `prod` overlay (`gitops/apps/overlays/prod/kustomization.yaml`) to `${{ env.SAMPLE_APP_IMAGE }}:${{ steps.version.outputs.tag }}` (`${{ steps.build-sample-app.outputs.digest }}`).
+
+            Release notes, keyless cosign signatures, and SPDX SBOM attestations are attached to release `${{ steps.version.outputs.tag }}`.
+          delete-branch: true

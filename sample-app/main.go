@@ -106,14 +106,23 @@ type server struct {
 	appName string
 	logger  *slog.Logger
 	metrics *metrics
+	tracer  *tracer
 	ready   atomic.Bool
 }
 
 func newServer(appName string, logger *slog.Logger) *server {
+	return newServerWithTracer(appName, logger, newTracer(appName, "", "", "", logger))
+}
+
+func newServerWithTracer(appName string, logger *slog.Logger, tr *tracer) *server {
+	if tr == nil {
+		tr = newTracer(appName, "", "", "", logger)
+	}
 	s := &server{
 		appName: appName,
 		logger:  logger,
 		metrics: newMetrics(),
+		tracer:  tr,
 	}
 	s.ready.Store(true)
 	return s
@@ -130,14 +139,16 @@ func (s *server) handler() http.Handler {
 }
 
 func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
+	sb, outgoingTP := s.tracer.startSpan(r, "/")
+	start := sb.start
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	traceparent := r.Header.Get("traceparent")
+	rec.Header().Set(traceparentHeader, outgoingTP)
+	incomingTP := r.Header.Get(traceparentHeader)
 	resp := map[string]string{
 		"service":     s.appName,
 		"status":      "ok",
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
-		"traceparent": traceparent,
+		"traceparent": incomingTP,
 	}
 	rec.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(rec).Encode(resp); err != nil {
@@ -145,7 +156,15 @@ func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	dur := time.Since(start)
 	s.metrics.observe(r.Method, "/", rec.status, dur)
-	s.logger.Info("request", "path", "/", "status", rec.status, "duration_ms", dur.Milliseconds(), "traceparent", traceparent)
+	s.tracer.finishSpan(sb, r.Method, "/", rec.status)
+	s.logger.Info("request",
+		"path", "/",
+		"status", rec.status,
+		"duration_ms", dur.Milliseconds(),
+		"trace_id", sb.traceID,
+		"span_id", sb.spanID,
+		"traceparent", outgoingTP,
+	)
 }
 
 func (s *server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -166,13 +185,16 @@ func (s *server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) handleSlow(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
+	sb, outgoingTP := s.tracer.startSpan(r, "/slow")
+	start := sb.start
+	w.Header().Set(traceparentHeader, outgoingTP)
 	delayMS := 350
 	if raw := r.URL.Query().Get("ms"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 || parsed > maxSlowMS {
 			http.Error(w, "invalid ms query param (expected 0..2000)", http.StatusBadRequest)
 			s.metrics.observe(r.Method, "/slow", http.StatusBadRequest, time.Since(start))
+			s.tracer.finishSpan(sb, r.Method, "/slow", http.StatusBadRequest)
 			return
 		}
 		delayMS = parsed
@@ -182,6 +204,7 @@ func (s *server) handleSlow(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		http.Error(w, "request canceled", http.StatusRequestTimeout)
 		s.metrics.observe(r.Method, "/slow", http.StatusRequestTimeout, time.Since(start))
+		s.tracer.finishSpan(sb, r.Method, "/slow", http.StatusRequestTimeout)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -190,6 +213,7 @@ func (s *server) handleSlow(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("encode slow response", "error", err)
 	}
 	s.metrics.observe(r.Method, "/slow", http.StatusOK, time.Since(start))
+	s.tracer.finishSpan(sb, r.Method, "/slow", http.StatusOK)
 }
 
 func (s *server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
@@ -222,8 +246,16 @@ func main() {
 	}))
 	appName := envOrDefault("APP_NAME", defaultAppName)
 	port := envOrDefault("PORT", defaultPort)
+	serviceName := envOrDefault("OTEL_SERVICE_NAME", appName)
+	tr := newTracer(
+		serviceName,
+		os.Getenv("OTEL_RESOURCE_ATTRIBUTES"),
+		os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT"),
+		os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		logger,
+	)
 
-	srv := newServer(appName, logger)
+	srv := newServerWithTracer(appName, logger, tr)
 	httpServer := &http.Server{
 		Addr:              ":" + port,
 		Handler:           srv.handler(),
@@ -252,6 +284,8 @@ func main() {
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown error", "error", err)
+		tr.Close(shutdownCtx)
 		os.Exit(1)
 	}
+	tr.Close(shutdownCtx)
 }

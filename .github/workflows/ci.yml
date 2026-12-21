@@ -1,0 +1,228 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io/pliauga
+  SAMPLE_APP_IMAGE: ghcr.io/pliauga/sample-app
+  OPERATOR_IMAGE: ghcr.io/pliauga/kube-paas-operator
+  KUBECTL_ENVTEST_K8S_VERSION: "1.37.0"
+  KYVERNO_VERSION: "v1.20.0"
+
+jobs:
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
+      - name: Lint sample-app
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          working-directory: sample-app
+      - name: Lint operator
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          working-directory: operator
+
+  test-and-build:
+    name: Unit, envtest (>=80%), and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
+      - name: Install setup-envtest
+        run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+      - name: Test and build sample-app
+        run: |
+          go -C sample-app vet ./...
+          go -C sample-app test -count=1 -race -cover ./...
+          go -C sample-app build -o /tmp/sample-app ./...
+      - name: Test (envtest >=80%) and build operator
+        run: |
+          go -C operator vet ./...
+          KUBEBUILDER_ASSETS="$(setup-envtest use "${KUBECTL_ENVTEST_K8S_VERSION}" --bin-dir /tmp/k8s -p path)" \
+            go -C operator test -count=1 -race -coverprofile=cover.out ./api/... ./internal/controller/...
+          ./hack/scripts/check_coverage.sh operator/cover.out 80
+          go -C operator build -o /tmp/manager ./cmd/main.go
+
+  security-scan:
+    name: Trivy filesystem scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run Trivy vulnerability scanner (fs)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+
+  gitops-and-policy:
+    name: kubeconform and kyverno test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install kustomize and kubeconform
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash -s -- /usr/local/bin
+          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin kubeconform
+      - name: Install Kyverno CLI
+        run: |
+          curl -sSfL "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin kyverno
+      - name: Validate GitOps manifests with kubeconform
+        run: ./hack/scripts/check_gitops.sh
+      - name: Run Kyverno policy unit tests
+        run: kyverno test policies/tests/
+      - name: Verify policy demo fixtures offline
+        run: ./hack/scripts/verify_policy_demos.sh
+
+  e2e:
+    name: Minimal kind e2e
+    needs: [lint, test-and-build, gitops-and-policy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
+      - uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: kube-paas
+          config: hack/kind-config.yaml
+      - name: Install kustomize and helm
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash -s -- /usr/local/bin
+          curl -sSfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      - name: Bootstrap cluster and run e2e tests
+        run: |
+          ./hack/scripts/bootstrap.sh
+          make test-e2e
+
+  build-sign-push:
+    name: Multi-arch build, SBOM, cosign sign, and update dev overlay
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint, test-and-build, security-scan, gitops-and-policy, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@v3.7.0
+      - uses: anchore/sbom-action/download-syft@v0.17.9
+
+      - name: Compute image tag
+        id: meta
+        run: |
+          echo "tag=sha-${GITHUB_SHA::7}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch sample-app
+        id: build-sample-app
+        uses: docker/build-push-action@v6
+        with:
+          context: sample-app
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.SAMPLE_APP_IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.SAMPLE_APP_IMAGE }}:main
+
+      - name: Build and push multi-arch operator
+        id: build-operator
+        uses: docker/build-push-action@v6
+        with:
+          context: operator
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.OPERATOR_IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.OPERATOR_IMAGE }}:main
+
+      - name: Generate SPDX SBOMs with Syft
+        run: |
+          syft "${SAMPLE_APP_IMAGE}@${{ steps.build-sample-app.outputs.digest }}" -o spdx-json=sample-app.spdx.json
+          syft "${OPERATOR_IMAGE}@${{ steps.build-operator.outputs.digest }}" -o spdx-json=operator.spdx.json
+
+      - name: Sign images and attest SPDX SBOMs keyless with cosign
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign --yes "${SAMPLE_APP_IMAGE}@${{ steps.build-sample-app.outputs.digest }}"
+          cosign sign --yes "${OPERATOR_IMAGE}@${{ steps.build-operator.outputs.digest }}"
+          cosign attest --yes --type spdxjson --predicate sample-app.spdx.json \
+            "${SAMPLE_APP_IMAGE}@${{ steps.build-sample-app.outputs.digest }}"
+          cosign attest --yes --type spdxjson --predicate operator.spdx.json \
+            "${OPERATOR_IMAGE}@${{ steps.build-operator.outputs.digest }}"
+
+      - name: Update dev overlay image tag
+        env:
+          NEW_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          path = "gitops/apps/overlays/dev/patch-app.yaml"
+          tag = os.environ["NEW_TAG"]
+          with open(path, encoding="utf-8") as f:
+              text = f.read()
+          updated, count = re.subn(
+              r"(image:\s*ghcr\.io/pliauga/sample-app):[^\s]+",
+              rf"\1:{tag}",
+              text,
+          )
+          if count != 1:
+              raise SystemExit(f"expected 1 image substitution in {path}, got {count}")
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(updated)
+          PY
+
+      - name: Open PR updating dev overlay
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: "ci/bump-dev-${{ steps.meta.outputs.tag }}"
+          title: "chore(gitops): bump dev sample-app to ${{ steps.meta.outputs.tag }}"
+          commit-message: "chore(gitops): bump dev sample-app to ${{ steps.meta.outputs.tag }}"
+          body: |
+            Automated update of `gitops/apps/overlays/dev/patch-app.yaml` to `${{ env.SAMPLE_APP_IMAGE }}:${{ steps.meta.outputs.tag }}` (`${{ steps.build-sample-app.outputs.digest }}`).
+
+            Signed keyless with cosign and attested with SPDX SBOM via Syft.
+          delete-branch: true

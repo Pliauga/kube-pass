@@ -1,0 +1,60 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-privileged-root
+  annotations:
+    policies.kyverno.io/title: Disallow Privileged and Root Containers
+    policies.kyverno.io/category: Pod Security Standards (Restricted)
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Blocks privileged containers, privilege escalation, root execution, and
+      retained Linux capabilities in app namespaces.
+spec:
+  validationActions:
+    - Deny
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: app-namespaces
+      expression: "object.metadata.namespace in ['dev', 'prod']"
+  validations:
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])).all(c,
+          !c.?securityContext.?privileged.orValue(false)
+        )
+      message: >-
+        Privileged containers are forbidden. Set securityContext.privileged to false or omit it.
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])).all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.allowPrivilegeEscalation) &&
+          c.securityContext.allowPrivilegeEscalation == false
+        )
+      message: >-
+        Privilege escalation is forbidden. Set securityContext.allowPrivilegeEscalation to false on all containers.
+    - expression: >-
+        object.spec.?securityContext.?runAsUser.orValue(65532) > 0 &&
+        (object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])).all(c,
+          c.?securityContext.?runAsUser.orValue(65532) > 0 &&
+          (
+            (object.spec.?securityContext.?runAsNonRoot.orValue(false) &&
+              c.?securityContext.?runAsNonRoot.orValue(true)) ||
+            c.?securityContext.?runAsNonRoot.orValue(false)
+          )
+        )
+      message: >-
+        Containers must run as non-root (runAsNonRoot: true at Pod or container level, and runAsUser > 0 if set).
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])).all(c,
+          c.?securityContext.?capabilities.?drop.orValue([]).exists(cap, cap == 'ALL')
+        )
+      message: >-
+        All containers must drop ALL Linux capabilities (securityContext.capabilities.drop: ["ALL"]).
