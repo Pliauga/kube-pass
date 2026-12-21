@@ -45,8 +45,17 @@ All three required induced-failure drills were executed live against the 3-node 
 
 ## 4. Known Platform Caveats Discovered Live
 
-### `kindnet` Does Not Enforce `NetworkPolicy` (Risk R1)
-The operator reconciles a default-deny ingress/egress `NetworkPolicy` (allowing only `envoy-gateway-system` on app port, `monitoring` scraping, DNS `53`, and `observability` OTel `4317`/`4318`) for every `App`. However, **`kind`'s default CNI (`kindnet`) does NOT enforce `NetworkPolicy` packet drops on the wire**. On `kindnet`, the policy object is validated and drift-reverted, but live L3/L4 isolation requires swapping to a policy-enforcing CNI (e.g., Calico or Cilium) in a cloud cluster or custom `kind` config.
+### `kindnet` Does Not Enforce `NetworkPolicy` (Risk R1 — Resolved via Opt-In `CNI=cilium`)
+The operator reconciles a default-deny ingress/egress `NetworkPolicy` (allowing only `envoy-gateway-system` on app port, `monitoring` scraping, DNS `53`, and `observability` OTel `4317`/`4318`) for every `App`. **`kind`'s default CNI (`kindnet`) does NOT enforce `NetworkPolicy` packet drops on the wire** (the policy object is validated and drift-reverted, but traffic passes).
+
+An opt-in **`CNI=cilium`** profile (`hack/kind-config-cilium.yaml`, `gitops/platform/cilium/values-kind.yaml`, Cilium `1.20.6`) replaces `kindnet` and `kube-proxy` with Cilium eBPF (`kubeProxyReplacement: true`, `routingMode: native`, `autoDirectNodeRoutes: true`, `ipv4NativeRoutingCIDR: 10.244.0.0/16`, Hubble disabled; `4.08 GiB / 7.75 GiB` RAM for the base cluster before Kyverno/observability charts). Live verification on 2026-12-21 (`./hack/scripts/verify_netpol_live.sh`, `make demo`, `make test-e2e`):
+- **ALLOW 1 (Ingress):** Envoy Gateway -> `dev/hello:8080` returned HTTP `200` (`make demo` PASS).
+- **DENY 1 (Ingress):** `netpol-denied-ns` pod -> `hello.dev.svc.cluster.local:8080` dropped (`exit=1`), confirmed in `cilium-dbg monitor --type drop`:
+  `xx drop (Policy denied) flow 0x8ca40c78 to endpoint 2301, ifindex 13, file bpf_lxc.c:2417, , identity 2743->50148: 10.244.1.131:41352 -> 10.244.2.43:8080 tcp SYN`
+- **ALLOW 2 (Egress DNS):** `netpol-egress-test` pod mirroring `dev/hello`'s egress spec resolved `kubernetes.default.svc.cluster.local` via `kube-system/kube-dns:53`.
+- **DENY 2 (Egress):** `netpol-egress-test` pod -> `dummy-sink.netpol-denied-ns.svc.cluster.local:9090` dropped (`exit=1`).
+- **Docker Desktop LinuxKit caveat:** Both `kubeProxyReplacement: false` and `kubeProxyReplacement: true` under `routingMode: tunnel` (VXLAN) silently dropped host-to-NodePort (`127.0.0.1:80 -> 30080`) SYNs on `Linux 7.0.14-linuxkit`; switching to `routingMode: native` over `kind`'s L2 Docker bridge resolved host routing immediately.
+- **Note:** `check_trace_e2e.sh` was not re-run on the fresh Cilium cluster (Tempo/OTel/Prometheus charts not reinstalled in this run); `CNI=kindnet` remains the default `make up` profile.
 
 ### Envoy Gateway `externalTrafficPolicy: Local` on `kind` (Risk R3)
 Envoy Gateway `1.10.1` defaults its generated NodePort Service to `externalTrafficPolicy: Local`. On a 3-node `kind` cluster where host port `80` maps to `control-plane:30080` and the Envoy pod runs on a worker node, traffic silently times out. Codified fix: `externalTrafficPolicy: Cluster` in [gateway.yaml](../gitops/platform/envoy-gateway/gateway.yaml).

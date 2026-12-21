@@ -21,8 +21,8 @@ Use **Envoy Gateway** as the Gateway API controller and data plane, configured w
 ## Consequences
 
 - **Positive:** CNCF-backed, Gateway API-first, runs on default `kindnet` with zero CNI swaps, native OTel trace export directly to our OTel Collector, clean `HTTPRoute` mapping.
-- **Negative / Trade-offs:** Default `kindnet` does **not** enforce `NetworkPolicy` packets on the wire (tracked as Risk R1 in `docs/architecture.md` with optional Calico overlay note); `hostPort`/port-80 quirks require NodePort mapping plus `curl --resolve`.
+- **Negative / Trade-offs:** Default `kindnet` does **not** enforce `NetworkPolicy` packets on the wire (tracked as Risk R1 in `docs/architecture.md`; mitigated via opt-in `CNI=cilium` profile using Cilium `1.20.6` with `kubeProxyReplacement: true` and `routingMode: native`, keeping Envoy Gateway as the Gateway API implementation — see `docs/failure-modes.md`); `hostPort`/port-80 quirks require NodePort mapping plus `curl --resolve`.
 
 ## Revisit Trigger
 
-If live L3/L4 `NetworkPolicy` packet-drop verification on `kind` becomes mandatory in CI, move to Cilium (or Calico + Envoy Gateway) and update `hack/kind-config.yaml`.
+If live L3/L4 `NetworkPolicy` packet-drop verification on `kind` becomes mandatory in CI, switch the default `CNI` in `Makefile` from `kindnet` to `cilium` (already implemented via `CNI=cilium make up` and `hack/scripts/verify_netpol_live.sh`) or evaluate Cilium Gateway API.

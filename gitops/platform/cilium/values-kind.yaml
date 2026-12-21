@@ -1,0 +1,39 @@
+# Lean kind values for cilium/cilium (1.20.6).
+# Tuned for a 16 GB laptop running macOS/Linux Docker Desktop.
+ipam:
+  mode: kubernetes
+
+# Replace kube-proxy with Cilium eBPF dataplane (avoids iptables+VXLAN NodePort drops on Docker Desktop).
+kubeProxyReplacement: true
+k8sServiceHost: kube-paas-control-plane
+k8sServicePort: 6443
+
+operator:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+hubble:
+  enabled: false
+  relay:
+    enabled: false
+  ui:
+    enabled: false
+
+# Direct node routing over kind's shared L2 Docker bridge (avoids VXLAN checksum drops on LinuxKit).
+routingMode: native
+autoDirectNodeRoutes: true
+ipv4NativeRoutingCIDR: 10.244.0.0/16

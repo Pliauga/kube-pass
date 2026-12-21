@@ -3,8 +3,10 @@ OWNER_LC     ?= pliauga
 REGISTRY     ?= ghcr.io/$(OWNER_LC)
 API_GROUP    ?= platform.$(OWNER_LC).dev
 CLUSTER_NAME ?= kube-paas
+CNI          ?= kindnet
 HTTP_PORT             ?= 80
 HTTPS_PORT            ?= 443
+CILIUM_VERSION        ?= 1.20.6
 ENVOY_GATEWAY_VERSION  ?= 1.10.1
 ARGOCD_VERSION         ?= 10.20.12
 KYVERNO_VERSION        ?= 3.10.0
@@ -12,7 +14,7 @@ KUBE_PROM_STACK_VERSION ?= 96.9.1
 TEMPO_VERSION          ?= 1.24.4
 OTEL_COLLECTOR_VERSION ?= 0.185.0
 
-.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 test-e2e lint test verify-fast verify up down demo
+.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 contract-t1 test-e2e lint test verify-fast verify up down demo
 
 help:
 	@echo "kube-paas targets:"
@@ -89,6 +91,12 @@ contract-7:
 	terraform -chdir=terraform fmt -check
 	test -s terraform/README.md
 
+contract-t1:
+	test -s hack/kind-config-cilium.yaml
+	test -s gitops/platform/cilium/values-kind.yaml
+	bash -n hack/scripts/verify_netpol_live.sh
+	bash -n hack/scripts/bootstrap.sh
+
 test-e2e:
 	go -C operator test -count=1 -tags=e2e -run TestAppE2E -v ./test/e2e/...
 
@@ -100,12 +108,12 @@ test:
 	go -C sample-app test -count=1 -race -cover ./...
 	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -cover ./api/... ./internal/controller/...
 
-verify-fast: contract-0 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 lint
+verify-fast: contract-0 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 contract-t1 lint
 
 verify: verify-fast
 
 up:
-	CLUSTER_NAME=$(CLUSTER_NAME) REGISTRY=$(REGISTRY) ENVOY_GATEWAY_VERSION=$(ENVOY_GATEWAY_VERSION) ARGOCD_VERSION=$(ARGOCD_VERSION) ./hack/scripts/bootstrap.sh
+	CLUSTER_NAME=$(CLUSTER_NAME) REGISTRY=$(REGISTRY) CNI=$(CNI) CILIUM_VERSION=$(CILIUM_VERSION) ENVOY_GATEWAY_VERSION=$(ENVOY_GATEWAY_VERSION) ARGOCD_VERSION=$(ARGOCD_VERSION) ./hack/scripts/bootstrap.sh
 
 down:
 	kind delete cluster --name $(CLUSTER_NAME)

@@ -3,12 +3,28 @@ set -euo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-kube-paas}"
 REGISTRY="${REGISTRY:-ghcr.io/pliauga}"
+CNI="${CNI:-kindnet}"
+CILIUM_VERSION="${CILIUM_VERSION:-1.20.6}"
 ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION:-1.10.1}"
 ARGOCD_VERSION="${ARGOCD_VERSION:-10.20.12}"
 
 if ! kind get clusters | grep -qx "${CLUSTER_NAME}"; then
-  echo "Creating kind cluster ${CLUSTER_NAME}..."
-  kind create cluster --name "${CLUSTER_NAME}" --config hack/kind-config.yaml
+  if [ "${CNI}" = "cilium" ]; then
+    echo "Creating kind cluster ${CLUSTER_NAME} (CNI=cilium)..."
+    kind create cluster --name "${CLUSTER_NAME}" --config hack/kind-config-cilium.yaml
+    echo "Installing Cilium ${CILIUM_VERSION}..."
+    helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
+    helm repo update cilium >/dev/null
+    helm upgrade --install cilium cilium/cilium \
+      --version "${CILIUM_VERSION}" \
+      --namespace kube-system \
+      -f gitops/platform/cilium/values-kind.yaml \
+      --wait --timeout 5m
+    kubectl wait --for=condition=Ready nodes --all --timeout=180s
+  else
+    echo "Creating kind cluster ${CLUSTER_NAME} (CNI=kindnet)..."
+    kind create cluster --name "${CLUSTER_NAME}" --config hack/kind-config.yaml
+  fi
 else
   echo "kind cluster ${CLUSTER_NAME} already exists."
 fi
