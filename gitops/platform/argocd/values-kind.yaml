@@ -1,0 +1,40 @@
+global:
+  domain: localhost
+configs:
+  params:
+    server.insecure: true
+redis-ha:
+  enabled: false
+controller:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+server:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+repoServer:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+dex:
+  enabled: false
+notifications:
+  enabled: false
+applicationSet:
+  enabled: false

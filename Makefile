@@ -3,10 +3,12 @@ OWNER_LC     ?= pliauga
 REGISTRY     ?= ghcr.io/$(OWNER_LC)
 API_GROUP    ?= platform.$(OWNER_LC).dev
 CLUSTER_NAME ?= kube-paas
-HTTP_PORT    ?= 80
-HTTPS_PORT   ?= 443
+HTTP_PORT             ?= 80
+HTTPS_PORT            ?= 443
+ENVOY_GATEWAY_VERSION ?= 1.10.1
+ARGOCD_VERSION        ?= 10.20.12
 
-.PHONY: help contract-0 contract-1 contract-1b contract-2 test-e2e lint test verify-fast verify up down demo
+.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 test-e2e lint test verify-fast verify up down demo
 
 help:
 	@echo "kube-paas targets:"
@@ -14,14 +16,15 @@ help:
 	@echo "  contract-1   Vet, test (race + envtest), and verify operator CRD"
 	@echo "  contract-1b  Vet, test (race), and build sample-app"
 	@echo "  contract-2   Vet, test (race + envtest + >=80% coverage), and verify operator RBAC/manifests"
+	@echo "  contract-3   Syntax-check scripts and validate GitOps manifests offline"
 	@echo "  test-e2e     Run live kind e2e tests (requires cluster + images)"
 	@echo "  lint         Run linters on implemented Go modules"
 	@echo "  test         Run tests on implemented Go modules"
 	@echo "  verify-fast  Run fast offline verification checks"
 	@echo "  verify       Run all configured verification checks"
-	@echo "  up           Create the local kind cluster"
+	@echo "  up           Bootstrap the local kind cluster and platform stack"
 	@echo "  down         Delete the local kind cluster"
-	@echo "  demo         Run the end-to-end demo check (Phase 3+)"
+	@echo "  demo         Run the end-to-end demo check"
 
 contract-0:
 	test -s Makefile
@@ -39,7 +42,7 @@ contract-1:
 contract-1b:
 	go -C sample-app vet ./...
 	go -C sample-app test -count=1 -race -cover ./...
-	go -C sample-app build ./...
+	go -C sample-app build -o /tmp/kube-paas-sample-app ./... && rm -f /tmp/kube-paas-sample-app
 
 contract-2:
 	go -C operator vet ./...
@@ -47,6 +50,10 @@ contract-2:
 	hack/scripts/check_coverage.sh operator/cover.out 80
 	test -s operator/config/rbac/role.yaml
 	test -s operator/config/webhook/README.md
+
+contract-3:
+	bash -n hack/scripts/bootstrap.sh hack/scripts/demo.sh hack/scripts/check_gitops.sh
+	./hack/scripts/check_gitops.sh
 
 test-e2e:
 	go -C operator test -count=1 -tags=e2e -run TestAppE2E -v ./test/e2e/...
@@ -59,16 +66,15 @@ test:
 	go -C sample-app test -count=1 -race -cover ./...
 	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -cover ./api/... ./internal/controller/...
 
-verify-fast: contract-0 contract-1b contract-2 lint
+verify-fast: contract-0 contract-1b contract-2 contract-3 lint
 
 verify: verify-fast
 
 up:
-	kind create cluster --name $(CLUSTER_NAME) --config hack/kind-config.yaml
+	CLUSTER_NAME=$(CLUSTER_NAME) REGISTRY=$(REGISTRY) ENVOY_GATEWAY_VERSION=$(ENVOY_GATEWAY_VERSION) ARGOCD_VERSION=$(ARGOCD_VERSION) ./hack/scripts/bootstrap.sh
 
 down:
 	kind delete cluster --name $(CLUSTER_NAME)
 
 demo:
-	@echo "demo script not implemented yet (scheduled for Phase 3)"
-	@exit 1
+	HTTP_PORT=$(HTTP_PORT) ./hack/scripts/demo.sh

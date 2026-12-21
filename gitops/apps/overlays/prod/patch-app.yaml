@@ -1,0 +1,11 @@
+apiVersion: platform.pliauga.dev/v1alpha1
+kind: App
+metadata:
+  name: hello
+spec:
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilization: 70
+  expose:
+    host: hello.prod.local

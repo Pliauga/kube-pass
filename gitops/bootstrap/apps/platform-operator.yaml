@@ -1,0 +1,23 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-operator
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "20"
+spec:
+  project: kube-paas
+  source:
+    repoURL: https://github.com/Pliauga/kube-paas.git
+    targetRevision: main
+    path: gitops/platform/operator
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: operator-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -1,0 +1,13 @@
+apiVersion: platform.pliauga.dev/v1alpha1
+kind: App
+metadata:
+  name: hello
+spec:
+  image: ghcr.io/pliauga/sample-app:0.1.0
+  port: 8080
+  owner: platform-team
+  expose:
+    host: hello.local
+    path: /
+  metrics:
+    enabled: false

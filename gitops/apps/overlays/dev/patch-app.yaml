@@ -1,0 +1,9 @@
+apiVersion: platform.pliauga.dev/v1alpha1
+kind: App
+metadata:
+  name: hello
+spec:
+  image: ghcr.io/pliauga/sample-app:e2e
+  replicas: 1
+  expose:
+    host: hello.local
