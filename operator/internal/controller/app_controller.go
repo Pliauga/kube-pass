@@ -20,14 +20,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -41,13 +47,28 @@ import (
 const (
 	// FieldOwner identifies Server-Side Apply ownership for drift reversion.
 	FieldOwner = "kube-paas-operator"
+
+	reasonInvalidSpec    = "InvalidSpec"
+	reasonReconcileError = "ReconcileError"
+	reasonMissingCRD     = "MissingCRD"
+
+	resultSuccess    = "success"
+	resultError      = "error"
+	resultMissingCRD = "missing_crd"
+	resultInvalid    = "invalid_spec"
+	resultDeleted    = "deleted"
+	resultNotFound   = "not_found"
+
+	missingCRDRequeueAfter   = 30 * time.Second
+	policyReportRequeueAfter = 2 * time.Minute
 )
 
 // AppReconciler reconciles an App object and owns its generated platform resources.
 type AppReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder events.EventRecorder
+	Scheme             *runtime.Scheme
+	Recorder           events.EventRecorder
+	WatchPolicyReports bool
 }
 
 // +kubebuilder:rbac:groups=platform.pliauga.dev,resources=apps,verbs=get;list;watch;create;update;patch;delete
@@ -58,36 +79,55 @@ type AppReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=wgpolicyk8s.io,resources=policyreports,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile drives cluster state toward the desired App spec using Server-Side Apply.
 func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	resultLabel := resultSuccess
+	defer func() {
+		RecordReconcile(resultLabel, time.Since(start))
+	}()
+
 	baseLogger := logf.FromContext(ctx)
 
 	var app platformv1alpha1.App
 	if err := r.Get(ctx, req.NamespacedName, &app); err != nil {
 		if apierrors.IsNotFound(err) {
+			resultLabel = resultNotFound
 			return ctrl.Result{}, nil
 		}
+		resultLabel = resultError
 		return ctrl.Result{}, err
 	}
 
 	log := baseLogger.WithValues(
-		"app", app.Name,
-		"namespace", app.Namespace,
+		keyApp, app.Name,
+		keyNamespace, app.Namespace,
 		"generation", app.Generation,
 	)
 
 	eff := ApplyDefaults(app.Spec)
 
 	if !app.DeletionTimestamp.IsZero() {
-		return r.handleDeletion(ctx, &app, eff, log)
+		if err := r.handleDeletion(ctx, &app, eff, log); err != nil {
+			resultLabel = resultError
+			return ctrl.Result{}, err
+		}
+		resultLabel = resultDeleted
+		return ctrl.Result{}, nil
 	}
 
 	if !controllerutil.ContainsFinalizer(&app, platformv1alpha1.FinalizerName) {
 		patch := client.MergeFrom(app.DeepCopy())
 		controllerutil.AddFinalizer(&app, platformv1alpha1.FinalizerName)
 		if err := r.Patch(ctx, &app, patch); err != nil {
+			resultLabel = resultError
 			return ctrl.Result{}, err
 		}
 		log.Info("added finalizer", "finalizer", platformv1alpha1.FinalizerName)
@@ -96,30 +136,114 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	if err := ValidateSpec(app.Spec, eff); err != nil {
 		if valErr, ok := errors.AsType[*ValidationError](err); ok {
-			r.emitEvent(&app, corev1.EventTypeWarning, "InvalidSpec", "Validate", valErr.Message)
-			if statusErr := r.patchStatus(ctx, &app, BuildStatus(&app, eff, nil, nil, valErr, "InvalidSpec")); statusErr != nil {
+			resultLabel = resultInvalid
+			r.emitEvent(&app, corev1.EventTypeWarning, reasonInvalidSpec, "Validate", valErr.Message)
+			if statusErr := r.patchStatus(ctx, &app, BuildStatus(&app, eff, nil, nil, valErr, reasonInvalidSpec)); statusErr != nil {
+				resultLabel = resultError
 				return ctrl.Result{}, statusErr
 			}
+			RecordAppStatus(&app, eff, false)
 			// Do not hot-loop on deterministic user validation errors.
 			return ctrl.Result{}, nil
 		}
+		resultLabel = resultError
 		return ctrl.Result{}, err
 	}
 
 	dep := BuildDeployment(&app, eff)
-	svc := BuildService(&app, eff)
-	np := BuildNetworkPolicy(&app, eff)
+	managed, res, err := r.reconcileChildren(ctx, &app, eff, dep)
+	if res.RequeueAfter > 0 {
+		resultLabel = resultMissingCRD
+		return res, nil
+	}
+	if err != nil {
+		resultLabel = resultError
+		return ctrl.Result{}, err
+	}
 
-	children := []client.Object{dep, svc, np}
-	managed := make([]platformv1alpha1.ManagedResource, 0, len(children))
-	for _, child := range children {
-		if err := controllerutil.SetControllerReference(&app, child, r.Scheme); err != nil {
-			return ctrl.Result{}, fmt.Errorf("set owner reference on %T: %w", child, err)
+	var liveDep appsv1.Deployment
+	if err := r.Get(ctx, types.NamespacedName{Name: dep.Name, Namespace: dep.Namespace}, &liveDep); err != nil {
+		resultLabel = resultError
+		return ctrl.Result{}, err
+	}
+
+	nextStatus := BuildStatus(&app, eff, &liveDep, managed, nil, "")
+	var requeueAfter time.Duration
+	if r.WatchPolicyReports {
+		ps, pCond := CheckPolicyReports(ctx, r.Client, &app)
+		ApplyPolicyStatus(&nextStatus, app.Generation, ps, pCond)
+		if pCond.Status == metav1.ConditionUnknown && pCond.Reason == reasonPolicyReportError {
+			requeueAfter = policyReportRequeueAfter
+		}
+	}
+
+	if err := r.patchStatus(ctx, &app, nextStatus); err != nil {
+		resultLabel = resultError
+		return ctrl.Result{}, err
+	}
+
+	RecordAppStatus(&app, eff, nextStatus.Phase == platformv1alpha1.PhaseReady)
+	log.Info("reconciled App", "phase", nextStatus.Phase, "managedResources", len(managed))
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+func (r *AppReconciler) reconcileChildren(
+	ctx context.Context,
+	app *platformv1alpha1.App,
+	eff EffectiveAppSpec,
+	dep *appsv1.Deployment,
+) ([]platformv1alpha1.ManagedResource, ctrl.Result, error) {
+	desired := []client.Object{
+		dep,
+		BuildService(app, eff),
+		BuildNetworkPolicy(app, eff),
+	}
+	var toPrune []client.Object
+
+	if eff.Expose != nil {
+		desired = append(desired, BuildHTTPRoute(app, eff))
+	} else {
+		toPrune = append(toPrune, unstructuredStub(httpRouteGVK(), app.Namespace, app.Name))
+	}
+
+	if eff.Autoscaling != nil {
+		desired = append(desired, BuildHPA(app, eff))
+	} else {
+		toPrune = append(toPrune, &autoscalingv2.HorizontalPodAutoscaler{
+			ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace},
+		})
+	}
+
+	if eff.EffectiveMinReplicaNum >= 2 {
+		desired = append(desired, BuildPDB(app, eff))
+	} else {
+		toPrune = append(toPrune, &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace},
+		})
+	}
+
+	if eff.MetricsEnabled {
+		desired = append(desired, BuildServiceMonitor(app, eff))
+	} else {
+		toPrune = append(toPrune, unstructuredStub(serviceMonitorGVK(), app.Namespace, app.Name))
+	}
+
+	managed := make([]platformv1alpha1.ManagedResource, 0, len(desired))
+	for _, child := range desired {
+		if err := controllerutil.SetControllerReference(app, child, r.Scheme); err != nil {
+			return managed, ctrl.Result{}, fmt.Errorf("set owner reference on %T: %w", child, err)
 		}
 		if err := r.applyObject(ctx, child); err != nil {
-			r.emitEvent(&app, corev1.EventTypeWarning, "ReconcileError", "Apply", err.Error())
-			_ = r.patchStatus(ctx, &app, BuildStatus(&app, eff, nil, managed, err, "ReconcileError"))
-			return ctrl.Result{}, err
+			if meta.IsNoMatchError(err) {
+				r.emitEvent(app, corev1.EventTypeWarning, reasonMissingCRD, "Apply", err.Error())
+				_ = r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonMissingCRD))
+				RecordAppStatus(app, eff, false)
+				return managed, ctrl.Result{RequeueAfter: missingCRDRequeueAfter}, nil
+			}
+			r.emitEvent(app, corev1.EventTypeWarning, reasonReconcileError, "Apply", err.Error())
+			_ = r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonReconcileError))
+			RecordAppStatus(app, eff, false)
+			return managed, ctrl.Result{}, err
 		}
 		managed = append(managed, platformv1alpha1.ManagedResource{
 			Kind: child.GetObjectKind().GroupVersionKind().Kind,
@@ -127,18 +251,32 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		})
 	}
 
-	var liveDep appsv1.Deployment
-	if err := r.Get(ctx, types.NamespacedName{Name: dep.Name, Namespace: dep.Namespace}, &liveDep); err != nil {
-		return ctrl.Result{}, err
+	for _, obj := range toPrune {
+		if err := r.deleteIfExists(ctx, obj); err != nil {
+			r.emitEvent(app, corev1.EventTypeWarning, reasonReconcileError, "Prune", err.Error())
+			_ = r.patchStatus(ctx, app, BuildStatus(app, eff, nil, managed, err, reasonReconcileError))
+			RecordAppStatus(app, eff, false)
+			return managed, ctrl.Result{}, err
+		}
 	}
 
-	nextStatus := BuildStatus(&app, eff, &liveDep, managed, nil, "")
-	if err := r.patchStatus(ctx, &app, nextStatus); err != nil {
-		return ctrl.Result{}, err
-	}
+	return managed, ctrl.Result{}, nil
+}
 
-	log.Info("reconciled App", "phase", nextStatus.Phase, "managedResources", len(managed))
-	return ctrl.Result{}, nil
+func unstructuredStub(gvk schema.GroupVersionKind, namespace, name string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+	u.SetNamespace(namespace)
+	u.SetName(name)
+	return u
+}
+
+func (r *AppReconciler) deleteIfExists(ctx context.Context, obj client.Object) error {
+	err := r.Delete(ctx, obj)
+	if err == nil || apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	return err
 }
 
 func (r *AppReconciler) handleDeletion(
@@ -148,39 +286,48 @@ func (r *AppReconciler) handleDeletion(
 	log interface {
 		Info(msg string, keysAndValues ...any)
 	},
-) (ctrl.Result, error) {
+) error {
 	if !controllerutil.ContainsFinalizer(app, platformv1alpha1.FinalizerName) {
-		return ctrl.Result{}, nil
+		return nil
 	}
 
-	// Meaningful cleanup: emit deprovisioning event and audit log before releasing GC.
+	// Meaningful cleanup: emit deprovisioning event, record metrics, and audit log before releasing GC.
 	r.emitEvent(app, corev1.EventTypeNormal, "Deprovisioning", "Delete",
 		"Deprovisioning App %s/%s (%d managed resources)", app.Namespace, app.Name, len(app.Status.ManagedResources))
 	log.Info("deprovisioning App", "owner", eff.Owner, "managedResources", len(app.Status.ManagedResources))
+	RecordDeprovision(app.Namespace)
+	DeleteAppMetrics(app)
 
 	if err := r.patchStatus(ctx, app, BuildStatus(app, eff, nil, app.Status.ManagedResources, nil, "")); err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	patch := client.MergeFrom(app.DeepCopy())
 	controllerutil.RemoveFinalizer(app, platformv1alpha1.FinalizerName)
-	if err := r.Patch(ctx, app, patch); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
+	return r.Patch(ctx, app, patch)
 }
 
 func (r *AppReconciler) applyObject(ctx context.Context, obj client.Object) error {
-	data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
-	if err != nil {
-		return fmt.Errorf("convert %T to unstructured: %w", obj, err)
+	var u *unstructured.Unstructured
+	if existing, ok := obj.(*unstructured.Unstructured); ok {
+		u = existing.DeepCopy()
+		delete(u.Object, "status")
+		if metaMap, ok := u.Object["metadata"].(map[string]any); ok {
+			delete(metaMap, "creationTimestamp")
+		}
+		u.SetGroupVersionKind(existing.GroupVersionKind())
+	} else {
+		data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+		if err != nil {
+			return fmt.Errorf("convert %T to unstructured: %w", obj, err)
+		}
+		delete(data, "status")
+		if metaMap, ok := data["metadata"].(map[string]any); ok {
+			delete(metaMap, "creationTimestamp")
+		}
+		u = &unstructured.Unstructured{Object: data}
+		u.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
 	}
-	delete(data, "status")
-	if metaMap, ok := data["metadata"].(map[string]any); ok {
-		delete(metaMap, "creationTimestamp")
-	}
-	u := &unstructured.Unstructured{Object: data}
-	u.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
 
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(FieldOwner), client.ForceOwnership)
 }
@@ -208,6 +355,8 @@ func (r *AppReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&networkingv1.NetworkPolicy{}).
+		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
+		Owns(&policyv1.PodDisruptionBudget{}).
 		Named("app").
 		Complete(r)
 }

@@ -110,6 +110,33 @@ func BuildStatus(
 	return st
 }
 
+// ApplyPolicyStatus updates the informational PolicyCompliant condition and PolicyStatus
+// summary without modifying Phase, Ready, Progressing, or Degraded (ADR-0010).
+func ApplyPolicyStatus(
+	st *platformv1alpha1.AppStatus,
+	gen int64,
+	ps *platformv1alpha1.PolicyStatus,
+	cond metav1.Condition,
+) {
+	if ps != nil {
+		updated := *ps
+		if st.PolicyStatus != nil &&
+			st.PolicyStatus.Compliant == updated.Compliant &&
+			st.PolicyStatus.PassCount == updated.PassCount &&
+			st.PolicyStatus.FailCount == updated.FailCount &&
+			st.PolicyStatus.WarnCount == updated.WarnCount &&
+			!st.PolicyStatus.LastChecked.IsZero() {
+			updated.LastChecked = st.PolicyStatus.LastChecked
+		}
+		st.PolicyStatus = &updated
+	} else {
+		st.PolicyStatus = nil
+	}
+	cond.Type = platformv1alpha1.ConditionPolicyCompliant
+	cond.ObservedGeneration = gen
+	meta.SetStatusCondition(&st.Conditions, cond)
+}
+
 func setCondition(conditions *[]metav1.Condition, gen int64, condType string, status metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(conditions, metav1.Condition{
 		Type:               condType,

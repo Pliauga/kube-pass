@@ -6,13 +6,15 @@ CLUSTER_NAME ?= kube-paas
 HTTP_PORT    ?= 80
 HTTPS_PORT   ?= 443
 
-.PHONY: help contract-0 contract-1 contract-1b lint test verify-fast verify up down demo
+.PHONY: help contract-0 contract-1 contract-1b contract-2 test-e2e lint test verify-fast verify up down demo
 
 help:
 	@echo "kube-paas targets:"
 	@echo "  contract-0   Check Phase 0 scaffold files"
 	@echo "  contract-1   Vet, test (race + envtest), and verify operator CRD"
 	@echo "  contract-1b  Vet, test (race), and build sample-app"
+	@echo "  contract-2   Vet, test (race + envtest + >=80% coverage), and verify operator RBAC/manifests"
+	@echo "  test-e2e     Run live kind e2e tests (requires cluster + images)"
 	@echo "  lint         Run linters on implemented Go modules"
 	@echo "  test         Run tests on implemented Go modules"
 	@echo "  verify-fast  Run fast offline verification checks"
@@ -39,6 +41,16 @@ contract-1b:
 	go -C sample-app test -count=1 -race -cover ./...
 	go -C sample-app build ./...
 
+contract-2:
+	go -C operator vet ./...
+	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -coverprofile=cover.out ./internal/controller/...
+	hack/scripts/check_coverage.sh operator/cover.out 80
+	test -s operator/config/rbac/role.yaml
+	test -s operator/config/webhook/README.md
+
+test-e2e:
+	go -C operator test -count=1 -tags=e2e -run TestAppE2E -v ./test/e2e/...
+
 lint:
 	cd sample-app && golangci-lint run ./...
 	cd operator && golangci-lint run ./...
@@ -47,7 +59,7 @@ test:
 	go -C sample-app test -count=1 -race -cover ./...
 	KUBEBUILDER_ASSETS="$(CURDIR)/operator/bin/k8s/1.37.0-darwin-arm64" go -C operator test -count=1 -race -cover ./api/... ./internal/controller/...
 
-verify-fast: contract-0 contract-1b contract-1 lint
+verify-fast: contract-0 contract-1b contract-2 lint
 
 verify: verify-fast
 

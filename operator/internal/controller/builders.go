@@ -21,9 +21,13 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	platformv1alpha1 "github.com/Pliauga/kube-paas/operator/api/v1alpha1"
@@ -33,6 +37,8 @@ const (
 	// NonRootUID is the default unprivileged UID/GID applied to every App container.
 	NonRootUID int64 = 65532
 
+	// GatewayName is the name of the shared Envoy Gateway resource.
+	GatewayName = "platform-gateway"
 	// GatewayNamespace is the namespace hosting the shared Envoy Gateway data plane.
 	GatewayNamespace = "envoy-gateway-system"
 	// MonitoringNamespace is the namespace hosting Prometheus.
@@ -47,6 +53,12 @@ const (
 	labelOwner         = "owner"
 	labelCostTier      = "platform.pliauga.dev/cost-tier"
 	labelNamespaceName = "kubernetes.io/metadata.name"
+
+	kindDeployment = "Deployment"
+	keyApp         = "app"
+	keyName        = "name"
+	keyNamespace   = "namespace"
+	keyKind        = "kind"
 )
 
 // SelectorLabels returns the immutable selector labels shared across Deployment, Service, and NetworkPolicy.
@@ -119,7 +131,7 @@ func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.De
 	dep := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appsv1.SchemeGroupVersion.String(),
-			Kind:       "Deployment",
+			Kind:       kindDeployment,
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      app.Name,
@@ -148,7 +160,7 @@ func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.De
 					},
 					Containers: []corev1.Container{
 						{
-							Name:            "app",
+							Name:            keyApp,
 							Image:           eff.Image,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Ports: []corev1.ContainerPort{
@@ -314,4 +326,170 @@ func BuildNetworkPolicy(app *platformv1alpha1.App, eff EffectiveAppSpec) *networ
 			Egress: egressRules,
 		},
 	}
+}
+
+func httpRouteGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{
+		Group:   "gateway.networking.k8s.io",
+		Version: "v1",
+		Kind:    "HTTPRoute",
+	}
+}
+
+func serviceMonitorGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{
+		Group:   "monitoring.coreos.com",
+		Version: "v1",
+		Kind:    "ServiceMonitor",
+	}
+}
+
+func toAnyMap(in map[string]string) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// BuildHPA constructs the autoscaling/v2 HorizontalPodAutoscaler targeting the App Deployment.
+func BuildHPA(app *platformv1alpha1.App, eff EffectiveAppSpec) *autoscalingv2.HorizontalPodAutoscaler {
+	if eff.Autoscaling == nil {
+		return nil
+	}
+	minReplicas := eff.Autoscaling.MinReplicas
+	targetCPU := int32(70)
+	if eff.Autoscaling.TargetCPUUtilization != nil {
+		targetCPU = *eff.Autoscaling.TargetCPUUtilization
+	}
+
+	return &autoscalingv2.HorizontalPodAutoscaler{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: autoscalingv2.SchemeGroupVersion.String(),
+			Kind:       "HorizontalPodAutoscaler",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      app.Name,
+			Namespace: app.Namespace,
+			Labels:    StandardLabels(app, eff),
+		},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
+				APIVersion: appsv1.SchemeGroupVersion.String(),
+				Kind:       kindDeployment,
+				Name:       app.Name,
+			},
+			MinReplicas: &minReplicas,
+			MaxReplicas: eff.Autoscaling.MaxReplicas,
+			Metrics: []autoscalingv2.MetricSpec{
+				{
+					Type: autoscalingv2.ResourceMetricSourceType,
+					Resource: &autoscalingv2.ResourceMetricSource{
+						Name: corev1.ResourceCPU,
+						Target: autoscalingv2.MetricTarget{
+							Type:               autoscalingv2.UtilizationMetricType,
+							AverageUtilization: &targetCPU,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// BuildPDB constructs the policy/v1 PodDisruptionBudget keeping at least one Pod available.
+func BuildPDB(app *platformv1alpha1.App, eff EffectiveAppSpec) *policyv1.PodDisruptionBudget {
+	minAvailable := intstr.FromInt32(1)
+	return &policyv1.PodDisruptionBudget{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: policyv1.SchemeGroupVersion.String(),
+			Kind:       "PodDisruptionBudget",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      app.Name,
+			Namespace: app.Namespace,
+			Labels:    StandardLabels(app, eff),
+		},
+		Spec: policyv1.PodDisruptionBudgetSpec{
+			MinAvailable: &minAvailable,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: SelectorLabels(app),
+			},
+		},
+	}
+}
+
+// BuildHTTPRoute constructs an unstructured Gateway API v1 HTTPRoute attached to platform-gateway.
+func BuildHTTPRoute(app *platformv1alpha1.App, eff EffectiveAppSpec) *unstructured.Unstructured {
+	if eff.Expose == nil {
+		return nil
+	}
+	u := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				keyName:      app.Name,
+				keyNamespace: app.Namespace,
+				"labels":     toAnyMap(StandardLabels(app, eff)),
+			},
+			"spec": map[string]any{
+				"parentRefs": []any{
+					map[string]any{
+						keyName:      GatewayName,
+						keyNamespace: GatewayNamespace,
+					},
+				},
+				"hostnames": []any{
+					eff.Expose.Host,
+				},
+				"rules": []any{
+					map[string]any{
+						"matches": []any{
+							map[string]any{
+								"path": map[string]any{
+									"type":  "PathPrefix",
+									"value": eff.Expose.Path,
+								},
+							},
+						},
+						"backendRefs": []any{
+							map[string]any{
+								keyKind: "Service",
+								keyName: app.Name,
+								"port":  int64(eff.Port),
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	u.SetGroupVersionKind(httpRouteGVK())
+	return u
+}
+
+// BuildServiceMonitor constructs an unstructured Prometheus Operator v1 ServiceMonitor.
+func BuildServiceMonitor(app *platformv1alpha1.App, eff EffectiveAppSpec) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				keyName:      app.Name,
+				keyNamespace: app.Namespace,
+				"labels":     toAnyMap(StandardLabels(app, eff)),
+			},
+			"spec": map[string]any{
+				"selector": map[string]any{
+					"matchLabels": toAnyMap(SelectorLabels(app)),
+				},
+				"endpoints": []any{
+					map[string]any{
+						"port":     eff.MetricsPortName,
+						"path":     eff.MetricsPath,
+						"interval": eff.MetricsInterval,
+					},
+				},
+			},
+		},
+	}
+	u.SetGroupVersionKind(serviceMonitorGVK())
+	return u
 }

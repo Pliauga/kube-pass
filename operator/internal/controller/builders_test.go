@@ -17,15 +17,25 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	platformv1alpha1 "github.com/Pliauga/kube-paas/operator/api/v1alpha1"
 )
@@ -242,7 +252,7 @@ func TestBuildStatusStates(t *testing.T) {
 	eff := ApplyDefaults(app.Spec)
 	managed := []platformv1alpha1.ManagedResource{
 		{Kind: "Service", Name: testAppName},
-		{Kind: "Deployment", Name: testAppName},
+		{Kind: kindDeployment, Name: testAppName},
 	}
 
 	// Progressing when 0/1 available.
@@ -252,7 +262,7 @@ func TestBuildStatusStates(t *testing.T) {
 	if prog.Phase != platformv1alpha1.PhaseProgressing || prog.URL != "http://hello.local/" {
 		t.Fatalf("unexpected progressing status: %+v", prog)
 	}
-	if prog.ManagedResources[0].Kind != "Deployment" {
+	if prog.ManagedResources[0].Kind != kindDeployment {
 		t.Fatalf("expected sorted managedResources, got %+v", prog.ManagedResources)
 	}
 
@@ -285,5 +295,283 @@ func TestBuildStatusStates(t *testing.T) {
 	term := BuildStatus(app, effZero, nil, managed, nil, "")
 	if term.Phase != platformv1alpha1.PhaseTerminating {
 		t.Fatalf("expected Terminating phase, got %q", term.Phase)
+	}
+
+	// HPA mode: Deployment.Spec.Replicas is nil, falls back to Status.Replicas.
+	hpaApp := baseApp()
+	hpaApp.Spec.Autoscaling = &platformv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 5}
+	hpaEff := ApplyDefaults(hpaApp.Spec)
+	hpaDep := &appsv1.Deployment{Status: appsv1.DeploymentStatus{Replicas: 3, AvailableReplicas: 3}}
+	hpaSt := BuildStatus(hpaApp, hpaEff, hpaDep, managed, nil, "")
+	if hpaSt.Phase != platformv1alpha1.PhaseReady || hpaSt.DesiredReplicas != 3 || hpaSt.AvailableReplicas != 3 {
+		t.Fatalf("unexpected HPA status: %+v", hpaSt)
+	}
+}
+
+func TestBuildHPAAndPDB(t *testing.T) {
+	app := baseApp()
+	eff := ApplyDefaults(app.Spec)
+	if hpa := BuildHPA(app, eff); hpa != nil {
+		t.Fatalf("expected nil HPA when autoscaling is unset, got %+v", hpa)
+	}
+
+	target := int32(65)
+	app.Spec.Autoscaling = &platformv1alpha1.AutoscalingSpec{
+		MinReplicas:          2,
+		MaxReplicas:          6,
+		TargetCPUUtilization: &target,
+	}
+	effAuto := ApplyDefaults(app.Spec)
+	hpa := BuildHPA(app, effAuto)
+	if hpa == nil || hpa.Kind != "HorizontalPodAutoscaler" || hpa.APIVersion != autoscalingv2.SchemeGroupVersion.String() {
+		t.Fatalf("unexpected HPA metadata: %+v", hpa)
+	}
+	if hpa.Spec.ScaleTargetRef.Kind != kindDeployment || hpa.Spec.ScaleTargetRef.Name != app.Name {
+		t.Fatalf("unexpected scaleTargetRef: %+v", hpa.Spec.ScaleTargetRef)
+	}
+	if *hpa.Spec.MinReplicas != 2 || hpa.Spec.MaxReplicas != 6 {
+		t.Fatalf("unexpected HPA bounds: min=%v max=%d", hpa.Spec.MinReplicas, hpa.Spec.MaxReplicas)
+	}
+	if *hpa.Spec.Metrics[0].Resource.Target.AverageUtilization != 65 {
+		t.Fatalf("unexpected targetCPUUtilization: %+v", hpa.Spec.Metrics)
+	}
+
+	// Fallback when TargetCPUUtilization is nil directly on EffectiveAppSpec.
+	effAuto.Autoscaling.TargetCPUUtilization = nil
+	hpaDefault := BuildHPA(app, effAuto)
+	if *hpaDefault.Spec.Metrics[0].Resource.Target.AverageUtilization != 70 {
+		t.Fatalf("expected fallback targetCPUUtilization=70, got %+v", hpaDefault.Spec.Metrics)
+	}
+
+	pdb := BuildPDB(app, effAuto)
+	if pdb.Kind != "PodDisruptionBudget" || pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.IntVal != 1 {
+		t.Fatalf("unexpected PDB spec: %+v", pdb)
+	}
+	if pdb.Spec.Selector.MatchLabels[labelAppName] != app.Name {
+		t.Fatalf("unexpected PDB selector: %+v", pdb.Spec.Selector)
+	}
+}
+
+func TestBuildHTTPRouteAndServiceMonitor(t *testing.T) {
+	app := baseApp()
+	eff := ApplyDefaults(app.Spec)
+	if hr := BuildHTTPRoute(app, eff); hr != nil {
+		t.Fatalf("expected nil HTTPRoute when expose is unset, got %+v", hr)
+	}
+
+	app.Spec.Expose = &platformv1alpha1.ExposeSpec{Host: testHost, Path: "/api"}
+	eff = ApplyDefaults(app.Spec)
+	hr := BuildHTTPRoute(app, eff)
+	if hr == nil {
+		t.Fatal("expected HTTPRoute")
+	}
+	if hr.GroupVersionKind() != httpRouteGVK() {
+		t.Fatalf("unexpected HTTPRoute GVK: %v", hr.GroupVersionKind())
+	}
+	hosts, _, err := unstructured.NestedStringSlice(hr.Object, "spec", "hostnames")
+	if err != nil || len(hosts) != 1 || hosts[0] != testHost {
+		t.Fatalf("unexpected hostnames: %v err=%v", hosts, err)
+	}
+	parentRefs, _, err := unstructured.NestedSlice(hr.Object, "spec", "parentRefs")
+	if err != nil || len(parentRefs) != 1 {
+		t.Fatalf("unexpected parentRefs: %v err=%v", parentRefs, err)
+	}
+	pr := parentRefs[0].(map[string]any)
+	if pr[keyName] != GatewayName || pr[keyNamespace] != GatewayNamespace {
+		t.Fatalf("unexpected parentRef: %+v", pr)
+	}
+	rules, _, err := unstructured.NestedSlice(hr.Object, "spec", "rules")
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("unexpected rules: %v err=%v", rules, err)
+	}
+	rule := rules[0].(map[string]any)
+	backend := rule["backendRefs"].([]any)[0].(map[string]any)
+	if backend[keyName] != app.Name || backend["port"] != int64(8080) {
+		t.Fatalf("unexpected backendRef: %+v", backend)
+	}
+	matchPath := rule["matches"].([]any)[0].(map[string]any)["path"].(map[string]any)
+	if matchPath["type"] != "PathPrefix" || matchPath["value"] != "/api" {
+		t.Fatalf("unexpected path match: %+v", matchPath)
+	}
+
+	sm := BuildServiceMonitor(app, eff)
+	if sm.GroupVersionKind() != serviceMonitorGVK() {
+		t.Fatalf("unexpected ServiceMonitor GVK: %v", sm.GroupVersionKind())
+	}
+	endpoints, _, err := unstructured.NestedSlice(sm.Object, "spec", "endpoints")
+	if err != nil || len(endpoints) != 1 {
+		t.Fatalf("unexpected endpoints: %v err=%v", endpoints, err)
+	}
+	ep := endpoints[0].(map[string]any)
+	if ep["port"] != DefaultMetricsPortName || ep["path"] != DefaultMetricsPath || ep["interval"] != DefaultMetricsInterval {
+		t.Fatalf("unexpected ServiceMonitor endpoint: %+v", ep)
+	}
+}
+
+func TestMetricsHelpers(t *testing.T) {
+	app := baseApp()
+	app.Namespace = "metrics-test"
+	eff := ApplyDefaults(app.Spec)
+
+	RecordReconcile(resultSuccess, 50*time.Millisecond)
+	RecordAppStatus(app, eff, true)
+	eff.CostTier = "burst"
+	RecordAppStatus(app, eff, false)
+	RecordDeprovision(app.Namespace)
+
+	families, err := ctrlmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	found := map[string]bool{}
+	infoSeries := 0
+	for _, mf := range families {
+		found[mf.GetName()] = true
+		if mf.GetName() == "kube_paas_app_info" {
+			for _, m := range mf.GetMetric() {
+				var ns, name string
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == keyNamespace {
+						ns = lp.GetValue()
+					}
+					if lp.GetName() == keyApp {
+						name = lp.GetValue()
+					}
+				}
+				if ns == app.Namespace && name == app.Name {
+					infoSeries++
+				}
+			}
+		}
+	}
+	for _, name := range []string{
+		"kube_paas_app_info",
+		"kube_paas_app_ready",
+		"kube_paas_app_deprovisions_total",
+		"kube_paas_reconcile_duration_seconds",
+	} {
+		if !found[name] {
+			t.Fatalf("expected metric %q to be registered", name)
+		}
+	}
+	if infoSeries != 1 {
+		t.Fatalf("expected stale info series to be deleted leaving 1 series, got %d", infoSeries)
+	}
+
+	DeleteAppMetrics(app)
+}
+
+func TestCheckPolicyReportsAndApplyPolicyStatus(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := platformv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+
+	app := baseApp()
+	gvk := schema.GroupVersionKind{Group: policyReportGroup, Version: policyReportVersion, Kind: "PolicyReport"}
+	report := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				keyName:      "polr-test",
+				keyNamespace: app.Namespace,
+			},
+			"results": []any{
+				map[string]any{
+					keyResult: "pass",
+					keyResources: []any{
+						map[string]any{keyKind: kindDeployment, keyName: app.Name},
+						map[string]any{keyKind: "Pod", keyName: app.Name + "-abc123"},
+					},
+				},
+				map[string]any{
+					keyResult: "warn",
+					keyResources: []any{
+						map[string]any{keyKind: "Pod", keyName: app.Name + "-def456"},
+					},
+				},
+				map[string]any{
+					keyResult: "fail",
+					keyResources: []any{
+						map[string]any{keyKind: kindDeployment, keyName: "other-app"},
+					},
+				},
+			},
+		},
+	}
+	report.SetGroupVersionKind(gvk)
+
+	cleanClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(report).Build()
+	ps, cond := CheckPolicyReports(context.Background(), cleanClient, app)
+	if ps == nil || !ps.Compliant || ps.PassCount != 1 || ps.WarnCount != 1 || ps.FailCount != 0 {
+		t.Fatalf("unexpected clean policy status: %+v", ps)
+	}
+	if cond.Status != metav1.ConditionTrue || cond.Reason != reasonPolicyReportClean {
+		t.Fatalf("unexpected clean condition: %+v", cond)
+	}
+
+	// Preserve LastChecked when counts do not change, without altering Phase or Ready.
+	st := platformv1alpha1.AppStatus{Phase: platformv1alpha1.PhaseReady}
+	setCondition(&st.Conditions, app.Generation, platformv1alpha1.ConditionReady, metav1.ConditionTrue, "AllReplicasReady", "ready")
+	ApplyPolicyStatus(&st, app.Generation, ps, cond)
+	firstChecked := st.PolicyStatus.LastChecked
+	psLater := *ps
+	psLater.LastChecked = metav1.NewTime(firstChecked.Add(5 * time.Minute))
+	ApplyPolicyStatus(&st, app.Generation, &psLater, cond)
+	if !st.PolicyStatus.LastChecked.Equal(&firstChecked) {
+		t.Fatalf("expected LastChecked preserved when counts unchanged: got %v want %v", st.PolicyStatus.LastChecked, firstChecked)
+	}
+	if st.Phase != platformv1alpha1.PhaseReady || !meta.IsStatusConditionTrue(st.Conditions, platformv1alpha1.ConditionReady) {
+		t.Fatalf("ApplyPolicyStatus must not alter Phase/Ready: %+v", st)
+	}
+
+	// Fail + error count as failures and set PolicyCompliant=False.
+	failReport := report.DeepCopy()
+	failReport.SetName("polr-fail")
+	_ = unstructured.SetNestedSlice(failReport.Object, []any{
+		map[string]any{
+			keyResult:    "error",
+			keyResources: []any{map[string]any{keyKind: kindDeployment, keyName: app.Name}},
+		},
+	}, "results")
+	failClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(report, failReport).Build()
+	psFail, condFail := CheckPolicyReports(context.Background(), failClient, app)
+	if psFail == nil || psFail.Compliant || psFail.FailCount != 1 {
+		t.Fatalf("unexpected failing policy status: %+v", psFail)
+	}
+	if condFail.Status != metav1.ConditionFalse || condFail.Reason != reasonPolicyViolations {
+		t.Fatalf("unexpected failing condition: %+v", condFail)
+	}
+
+	// No matching entries -> Unknown / PolicyReportPending, clears PolicyStatus.
+	emptyClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	psEmpty, condEmpty := CheckPolicyReports(context.Background(), emptyClient, app)
+	if psEmpty != nil || condEmpty.Status != metav1.ConditionUnknown || condEmpty.Reason != reasonPolicyReportPending {
+		t.Fatalf("unexpected empty policy result: ps=%+v cond=%+v", psEmpty, condEmpty)
+	}
+	ApplyPolicyStatus(&st, app.Generation, psEmpty, condEmpty)
+	if st.PolicyStatus != nil {
+		t.Fatalf("expected PolicyStatus cleared when ps is nil, got %+v", st.PolicyStatus)
+	}
+
+	// NoMatchError -> Unknown / PolicyReportCRDUnavailable.
+	noMatchClient := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{policyReportVersion}}
+		},
+	}).Build()
+	_, condNoCRD := CheckPolicyReports(context.Background(), noMatchClient, app)
+	if condNoCRD.Status != metav1.ConditionUnknown || condNoCRD.Reason != reasonPolicyReportCRDUnavailable {
+		t.Fatalf("unexpected NoMatch condition: %+v", condNoCRD)
+	}
+
+	// Generic error -> Unknown / PolicyReportError.
+	errClient := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("api unreachable")
+		},
+	}).Build()
+	_, condErr := CheckPolicyReports(context.Background(), errClient, app)
+	if condErr.Status != metav1.ConditionUnknown || condErr.Reason != reasonPolicyReportError {
+		t.Fatalf("unexpected error condition: %+v", condErr)
 	}
 }
