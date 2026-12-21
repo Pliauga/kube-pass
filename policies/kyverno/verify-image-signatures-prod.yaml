@@ -20,6 +20,10 @@ spec:
   evaluation:
     background:
       enabled: false
+  validationConfigurations:
+    mutateDigest: false
+    verifyDigest: true
+    required: true
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
