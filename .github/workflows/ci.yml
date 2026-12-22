@@ -26,14 +26,17 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: operator/go.mod
+          go-version-file: sample-app/go.mod
       - name: Lint sample-app
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: latest
           working-directory: sample-app
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
       - name: Lint operator
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: latest
           working-directory: operator
@@ -59,7 +62,7 @@ jobs:
         run: |
           go -C operator vet ./...
           KUBEBUILDER_ASSETS="$(setup-envtest use "${KUBECTL_ENVTEST_K8S_VERSION}" --bin-dir /tmp/k8s -p path)" \
-            go -C operator test -count=1 -race -coverprofile=cover.out ./api/... ./internal/controller/...
+            go -C operator test -count=1 -race -coverprofile=cover.out ./internal/controller/... ./internal/webhook/...
           ./hack/scripts/check_coverage.sh operator/cover.out 80
           go -C operator build -o /tmp/manager ./cmd/main.go
 
@@ -71,7 +74,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Run Trivy vulnerability scanner (fs)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -89,8 +92,10 @@ jobs:
           persist-credentials: false
       - name: Install kustomize and kubeconform
         run: |
-          curl -sSfL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash -s -- /usr/local/bin
-          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+          if ! command -v kustomize >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash -s -- /usr/local/bin
+          fi
+          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz \
             | tar -xz -C /usr/local/bin kubeconform
       - name: Install Kyverno CLI
         run: |
@@ -121,8 +126,12 @@ jobs:
           config: hack/kind-config.yaml
       - name: Install kustomize and helm
         run: |
-          curl -sSfL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash -s -- /usr/local/bin
-          curl -sSfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          if ! command -v kustomize >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash -s -- /usr/local/bin
+          fi
+          if ! command -v helm >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          fi
       - name: Bootstrap cluster and run e2e tests
         run: |
           ./hack/scripts/bootstrap.sh
@@ -150,8 +159,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: sigstore/cosign-installer@v3.7.0
-      - uses: anchore/sbom-action/download-syft@v0.17.9
+      - uses: sigstore/cosign-installer@v4.1.4
+      - uses: anchore/sbom-action/download-syft@v0.24.4
 
       - name: Compute image tag
         id: meta
@@ -168,7 +177,7 @@ jobs:
           tags: ${{ env.SAMPLE_APP_IMAGE }}:scan
 
       - name: Run Trivy image scan on sample-app
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ${{ env.SAMPLE_APP_IMAGE }}:scan
@@ -187,7 +196,7 @@ jobs:
           tags: ${{ env.OPERATOR_IMAGE }}:scan
 
       - name: Run Trivy image scan on operator
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ${{ env.OPERATOR_IMAGE }}:scan
@@ -262,6 +271,7 @@ jobs:
       - name: Open PR updating dev overlay
         uses: peter-evans/create-pull-request@v7
         with:
+          base: main
           branch: "ci/bump-dev-${{ steps.meta.outputs.tag }}"
           title: "chore(gitops): bump dev sample-app to ${{ steps.meta.outputs.tag }}"
           commit-message: "chore(gitops): bump dev sample-app to ${{ steps.meta.outputs.tag }}"

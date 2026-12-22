@@ -34,8 +34,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: sigstore/cosign-installer@v3.7.0
-      - uses: anchore/sbom-action/download-syft@v0.17.9
+      - uses: sigstore/cosign-installer@v4.1.4
+      - uses: anchore/sbom-action/download-syft@v0.24.4
 
       - name: Derive release version
         id: version
@@ -166,6 +166,7 @@ jobs:
       - name: Open prod promotion PR
         uses: peter-evans/create-pull-request@v7
         with:
+          base: main
           branch: "release/promote-prod-${{ steps.version.outputs.tag }}"
           title: "chore(prod): promote sample-app and operator to ${{ steps.version.outputs.tag }}"
           commit-message: "chore(prod): promote sample-app and operator to ${{ steps.version.outputs.tag }}"
