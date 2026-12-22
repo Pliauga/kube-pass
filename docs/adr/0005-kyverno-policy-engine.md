@@ -2,7 +2,6 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-21
-- **Resolves:** Brief §3, §5.2, §8 (policy engine)
 
 ## Context
 

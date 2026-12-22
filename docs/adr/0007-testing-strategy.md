@@ -2,7 +2,6 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §4.4, §8 (testing strategy)
 
 ## Context
 
@@ -16,7 +15,7 @@ Adopt a three-layer test pyramid enforced in CI and `Makefile`:
 2. **Integration tests (`envtest`):** Real `kube-apiserver` + `etcd` running `AppReconciler` — create, update, delete + finalizer cleanup, manual drift reversion, invalid spec (CEL rejection), and status conditions. Target **>= 80% coverage** on `operator/internal/controller/`, measured in CI and published as a badge.
 3. **End-to-end tests (`kind` in CI):** Minimal cluster (Envoy Gateway + operator + sample-app) applying an `App` CR, waiting for `Ready=True`, curling through Envoy Gateway (`--resolve`), and asserting HTTP `200`.
 
-No skipped tests, no early-stop flags, no inline suppressions (`AGENTS.md §1 Integrity`).
+No skipped tests, no early-stop flags, no inline suppressions.
 
 ## Alternatives Considered
 
@@ -26,7 +25,7 @@ No skipped tests, no early-stop flags, no inline suppressions (`AGENTS.md §1 In
 ## Consequences
 
 - **Positive:** High confidence in real API-server semantics with fast local feedback; drift and CEL bugs caught before cluster deploy; measurable coverage badge.
-- **Negative / Trade-offs:** `envtest` requires downloading/caching `setup-envtest` binaries once (covered under Approvals Block A3/A6); `kind` e2e needs careful resource tuning on shared CI runners.
+- **Negative / Trade-offs:** `envtest` requires downloading/caching `setup-envtest` binaries once; `kind` e2e needs careful resource tuning on shared CI runners.
 
 ## Revisit Trigger
 

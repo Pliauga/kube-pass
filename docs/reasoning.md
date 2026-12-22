@@ -5,7 +5,7 @@
 - **Source Audit:** [red-team.md](./red-team.md)
 - **Verification Evidence:** `make verify` exit `0` (`operator` `89.7%` / 44 functions, `sample-app` `81.2%` `-race`, `kyverno test` `35/35`, `verify_policy_demos.sh` `5/5` + offline `prod` check, `check_gitops.sh` `Valid: 14, Invalid: 0, Errors: 0, Skipped: 13`, `promtool` `13` rules, `terraform fmt -check` exit `0`, `golangci-lint` `0 issues.` on both modules).
 
-> **Scope note:** Every theorem below states its exact preconditions and residual assumptions explicitly. Where a finding is only partially closed in this offline pass (e.g., SHA-pinning GitHub Actions without network access, or mTLS/SSO in production overlays), Section 8 marks it honestly rather than overclaiming completeness.
+> **Scope note:** Every theorem below states its exact preconditions and residual assumptions explicitly. Where a finding is only partially closed in this baseline (e.g., SHA-pinning GitHub Actions without network access, or mTLS/SSO in production overlays), Section 8 marks it honestly rather than overclaiming completeness.
 
 ---
 
@@ -165,7 +165,7 @@ In [main.go](../sample-app/main.go), `slowSem` is a buffered channel of capacity
 
 ---
 
-## 8. Residual Risk Matrix (Honest Status After This Pass)
+## 8. Residual Risk Matrix (Current Status)
 
 | Finding | Status | Notes |
 | :--- | :---: | :--- |

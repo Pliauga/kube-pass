@@ -2,7 +2,6 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §4.3, §11 Q2 (mutating webhook vs in-controller defaulting for `App`)
 
 ## Context
 

@@ -2,11 +2,10 @@
 
 - **Status:** Accepted (single-repo layout retained in `Pliauga/kube-pass`)
 - **Date:** 2026-12-21
-- **Resolves:** Brief §5.1, §8, §11 Q3 (single repo vs separate GitOps repo)
 
 ## Context
 
-`kube-paas` combines an operator (`operator/`), a sample workload (`sample-app/`), policies (`policies/`), observability config (`observability/`), and Argo CD desired state (`gitops/`). A hiring manager or senior engineer should be able to clone **one** repository and reach a working demo in under 10 minutes.
+`kube-paas` combines an operator (`operator/`), a sample workload (`sample-app/`), policies (`policies/`), observability config (`observability/`), and Argo CD desired state (`gitops/`). A new engineer should be able to clone **one** repository and reach a working demo in under 10 minutes.
 
 ## Decision
 
@@ -14,7 +13,7 @@ Keep everything in a **single monorepo** with strict directory boundaries (`gito
 
 ## Alternatives Considered
 
-- **Split repo (`kube-paas` + `kube-paas-gitops`):** Mirrors enterprise RBAC boundaries (preventing app CI from pushing directly to infra manifests) and avoids triggering app CI on manifest-only commits. However, it doubles cloning/onboarding friction for a solo portfolio repo, breaks atomic PRs across CRD + operator + manifests, and complicates CI end-to-end validation.
+- **Split repo (`kube-paas` + `kube-paas-gitops`):** Mirrors enterprise RBAC boundaries (preventing app CI from pushing directly to infra manifests) and avoids triggering app CI on manifest-only commits. However, it doubles cloning/onboarding friction for a single-repo setup, breaks atomic PRs across CRD + operator + manifests, and complicates CI end-to-end validation.
 
 ## Consequences
 

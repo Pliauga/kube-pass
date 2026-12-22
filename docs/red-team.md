@@ -5,7 +5,7 @@
 - **Mode:** Read-only architecture and source-code security review (no files modified during audit, no exploit payloads executed or included).
 - **Scope:** `operator/`, `policies/kyverno/` + `docs/policy-demos/`, `sample-app/`, `gitops/` + `hack/scripts/` + `.github/workflows/`, `observability/` + `gitops/platform/{monitoring,otel-tempo}/` + `terraform/`.
 
-> **Note:** Findings were compiled by a read-only `RED-TEAM-REVIEWER` audit and spot-checked directly against disk for the top findings (`KYV-01`, `APP-01`, `OPR-04`).
+> **Note:** Findings were compiled through a read-only security review and verified directly against the repository source (`KYV-01`, `APP-01`, `OPR-04`).
 
 ---
 

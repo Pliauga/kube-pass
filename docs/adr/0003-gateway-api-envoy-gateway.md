@@ -2,11 +2,10 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §3, §8, §11 Q1 (Gateway API implementation for `kind` and demo)
 
 ## Context
 
-Ingress NGINX reached end of maintenance in March 2026 (per Brief §3), so `kube-paas` standardises on the **Kubernetes Gateway API** (`HTTPRoute`). The implementation must run cleanly on default `kind` (1 control plane + 2 workers), keep laptop RAM modest, and emit distributed traces compatible with OpenTelemetry so traces are visible edge-to-pod.
+Ingress NGINX reached end of maintenance in March 2026, so `kube-paas` standardises on the **Kubernetes Gateway API** (`HTTPRoute`). The implementation must run cleanly on default `kind` (1 control plane + 2 workers), keep laptop RAM modest, and emit distributed traces compatible with OpenTelemetry so traces are visible edge-to-pod.
 
 ## Decision
 
@@ -14,7 +13,7 @@ Use **Envoy Gateway** as the Gateway API controller and data plane, configured w
 
 ## Alternatives Considered
 
-- **Cilium Gateway API:** Strong eBPF networking and real `NetworkPolicy` enforcement, but requires `disableDefaultCNI: true` in `kind`, adds CNI installation/debugging complexity on macOS/Linux Docker Desktop, and raises startup time and resource footprint for a solo demo.
+- **Cilium Gateway API:** Strong eBPF networking and real `NetworkPolicy` enforcement, but requires `disableDefaultCNI: true` in `kind`, adds CNI installation/debugging complexity on macOS/Linux Docker Desktop, and raises startup time and resource footprint for a local setup.
 - **NGINX Gateway Fabric:** Viable Gateway API implementation, but less native OpenTelemetry edge tracing ergonomics than Envoy and smaller CNCF ecosystem momentum compared to Envoy Gateway.
 - **Ingress NGINX:** Explicitly rejected (retired March 2026).
 

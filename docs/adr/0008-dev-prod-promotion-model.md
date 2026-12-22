@@ -2,7 +2,6 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §5.1, §8 (promotion model)
 
 ## Context
 

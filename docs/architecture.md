@@ -1,6 +1,6 @@
 # kube-paas Architecture
 
-> **Status:** Implemented (P0–P6 verified on `kind` 2026-12-21)
+> **Status:** Implemented (verified on `kind` 2026-12-21)
 > **License:** Apache-2.0
 > **Owner / API group:** GitHub owner `Pliauga`; OCI registry `ghcr.io/pliauga/...` (lowercase required by OCI/GHCR); API group `platform.pliauga.dev` (DNS-1123 lowercase). Keep these centralized in `Makefile` (`OWNER`, `REGISTRY`, `API_GROUP`).
 > **Verified versions (2026-12-21):** `kind` `v0.33.0` (`kindest/node:v1.37.0`), `kubebuilder` `v4.16.0` (`controller-runtime v0.25.0`), Envoy Gateway `1.10.1`, Argo CD `10.20.12` (`v3.6.6`), Kyverno `3.10.0` (`v1.20.0`, `policies.kyverno.io/v1`), `kube-prometheus-stack` `96.9.1`, Tempo `1.24.4` (`2.9.0`), OTel Collector `0.185.0` (`0.167.0`). Measured 3-node full-stack steady-state RAM: **`5.21 GiB / 7.75 GiB`**.
@@ -413,7 +413,7 @@ kube-paas/
 ├── hack/
 │   ├── kind-config.yaml            # 1 CP + 2 workers, ports 80/443 mapped to Envoy Gateway
 │   └── scripts/                    # bootstrap, demo, e2e curl, fresh-clone smoke check
-├── .github/workflows/              # ci.yml, release.yml (human-approved per AGENTS.md §2)
+├── .github/workflows/              # ci.yml, release.yml
 ├── terraform/                      # optional stretch #2 (EKS/GKE overlay, not used on laptop)
 └── Makefile                        # make up, down, test, demo, contract-N, verify, verify-fast
 ```
@@ -455,13 +455,11 @@ kube-paas/
 | **Lateral pod movement** | Compromised pod scans cluster services | Operator-generated default-deny `NetworkPolicy` + explicit allow from gateway & Prometheus | Network | `kindnet` does **not** enforce `NetworkPolicy` natively! Documented in §9 Risk Register |
 | **Over-privileged operator** | Compromised operator reads Secrets or cluster-admin | Minimal RBAC (§3.7), zero `secrets` read, `automountServiceAccountToken: false` on apps | RBAC | Compromise still allows mutating managed workload kinds in watched namespaces |
 | **Known CVEs in dependencies / image** | Vulnerable Go module or base OS package | Trivy image/fs scan (`CRITICAL,HIGH` fail) + Syft SBOM + Dependabot/Renovate | CI | Zero-day / unpatched CVEs until upstream fix |
-| **Leaked secrets in repo** | Accidental token/credential committed | Secret-free repo convention + CI secret scan (gitleaks optional) + `AGENTS.md §2` ban | Dev + CI | Human error on untracked local `.env` files |
+| **Leaked secrets in repo** | Accidental token/credential committed | Secret-free repo convention + CI secret scan (gitleaks optional) | Dev + CI | Human error on untracked local `.env` files |
 
 ---
 
 ## 6. CI/CD Pipeline Design (GitHub Actions)
-
-> **Governance note:** Under `AGENTS.md §2`, `.github/workflows/*` are on the Never-touch list without explicit human approval in Approvals Block (`A5`).
 
 ### 6.1 Workflows
 
@@ -523,20 +521,19 @@ Target: **16 GB RAM laptop** (Docker Engine / Docker Desktop allocated 8–10 GB
 | 2 | **Terraform overlay (EKS/GKE)** | **YES** | Zero laptop RAM impact, strong enterprise CV signal, cleanly isolated in `terraform/` |
 | 3 | Argo Rollouts canary | No | Adds another CRD + controller + demo complexity inside tight 4–6 week window |
 | 4 | Backstage software template | No | Backstage + Postgres exceeds 16 GB laptop budget |
-| 5 | Crossplane DB composition | No | Heavy controller footprint + provider CRDs; blows solo scope & cold-start budget |
+| 5 | Crossplane DB composition | No | Heavy controller footprint + provider CRDs; exceeds laptop scope & cold-start budget |
 
-### 8.2 Phased Delivery Breakdown (Parallel-Ready)
+### 8.2 Delivery Scope
 
-| Phase | Deliverable | Est. Time | Key Files | Dependencies | Parallel Opportunities |
-| :---: | :--- | :---: | :--- | :--- | :--- |
-| **P0** | Foundations: repo scaffold, `Makefile`, `kind-config.yaml`, ADR templates, version pinning, Approvals Block | 0.5 wk | `Makefile`, `hack/kind-config.yaml`, `DECISIONS.md`, `docs/adr/*` | Human runs `pin-ai` & signs Approvals Block | — (bootstrap) |
-| **P1** | Operator MVP: kubebuilder scaffold, `App` CRD + CEL rules, `ApplyDefaults`, Deployment + Service builders, status, unit + envtest | 1.0 wk | `operator/api/v1alpha1/*`, `operator/internal/controller/*`, `operator/config/*` | P0 | Sample app (`sample-app/*`) can be built in parallel! |
-| **P2** | Operator Complete: HTTPRoute, HPA (omit Deployment replicas), NetworkPolicy, ServiceMonitor, PDB, finalizer cleanup, drift test, metrics, optional PolicyReport watch, `kind` e2e | 1.0 wk | `operator/internal/controller/*`, `operator/test/e2e/*`, `sample-app/*` | P1 | Sample app OTel instrumentation finishes alongside P2 |
-| **P3** | GitOps: Argo CD App-of-Apps bootstrap, sync waves, Envoy Gateway + Gateway/HTTPRoute integration, `dev`/`prod` Kustomize overlays | 0.75 wk | `gitops/bootstrap/*`, `gitops/platform/*`, `gitops/apps/*` | P2 | — (cluster state serialized) |
-| **P4** | Policy & Supply Chain: 6 Kyverno policies + `kyverno test` suite + `docs/policy-demos/*`, CI workflows (lint, test, Trivy, Syft, cosign, kubeconform) | 0.75 wk | `policies/kyverno/*`, `policies/tests/*`, `docs/policy-demos/*`, `.github/workflows/*` (approved) | P3 | Policy demo docs & CI workflow authoring disjoint |
-| **P5** | Observability: `kube-prometheus-stack` lean values, OTel Collector + Tempo, 2 Grafana dashboards, SLO burn-rate `PrometheusRule`, end-to-end trace check | 0.5 wk | `gitops/platform/monitoring/*`, `gitops/platform/otel-tempo/*`, `observability/*` | P3 | Can run parallel with P4 policy docs (disjoint files; serialize `kind` cluster apply) |
-| **P6** | Polish & Release: `docs/failure-modes.md` (>=3 induced failures), `docs/runbook.md`, final `README.md`, demo GIF/recording, fresh-clone `<10m` check, `v0.1.0` tag | 0.5 wk | `docs/failure-modes.md`, `docs/runbook.md`, `README.md` | P4, P5 | Runbook & failure-mode docs written in parallel after drills |
-| **P7** | Stretch (optional): #1 Cost visibility metrics/dashboard panel, #2 Terraform EKS/GKE overlay | 0.5–1 wk | `operator/internal/controller/metrics.go`, `observability/dashboards/*`, `terraform/*` | P6 | Fully disjoint (`operator/` vs `terraform/`) |
+| Area | Deliverable | Key Files |
+| :--- | :--- | :--- |
+| **Foundations** | Repo scaffold, `Makefile`, `kind` configs, ADRs, pinned versions | `Makefile`, `hack/kind-config*.yaml`, `DECISIONS.md`, `docs/adr/*` |
+| **Operator** | `kubebuilder` scaffold, `App` CRD + CEL, defaults, builders, finalizers, drift reversion, metrics, optional webhook, Argo Rollouts canary, `envtest` + `kind` e2e | `operator/api/v1alpha1/*`, `operator/internal/*`, `operator/test/e2e/*` |
+| **Sample App** | Stdlib Go HTTP workload with Prometheus metrics and W3C OTLP tracing | `sample-app/*` |
+| **GitOps** | Argo CD App-of-Apps bootstrap, sync waves, Envoy Gateway, `dev`/`prod`/`canary-demo` overlays | `gitops/bootstrap/*`, `gitops/platform/*`, `gitops/apps/*` |
+| **Policy & CI** | 6 Kyverno `policies.kyverno.io/v1` policies, `kyverno test` suite, policy demos, CI/release workflows | `policies/*`, `docs/policy-demos/*`, `.github/workflows/*` |
+| **Observability** | `kube-prometheus-stack` lean values, OTel Collector + Tempo, 2 Grafana dashboards, 13 SLO rules, trace check | `gitops/platform/monitoring/*`, `gitops/platform/otel-tempo/*`, `observability/*` |
+| **Ops & Docs** | Failure drills, runbook, security review, formal proofs, cost metrics, optional Terraform overlay | `docs/*`, `terraform/*`, `README.md` |
 
 ---
 
@@ -550,23 +547,5 @@ Target: **16 GB RAM laptop** (Docker Engine / Docker Desktop allocated 8–10 GB
 | **R4** | **Argo CD ↔ Operator ↔ HPA reconcile fights** (ping-pong updates on Deployment `replicas` or child resources). | High | Medium | Argo CD watches only `App` CRs; operator omits `spec.replicas` from SSA Deployment patch when `autoscaling` is set; operator updates `status` only on semantic diff. |
 | **R5** | **Keyless `cosign` verification in local offline `kind` demo** requires Sigstore Fulcio/Rekor access (fails in air-gapped demos) or public GHCR repo. | Medium | Medium | Real keyless verification runs in CI + `prod` against GitHub OIDC (`https://token.actions.githubusercontent.com`). For offline/local `kind` demos, provide a documented local test keypair generation script (never committed to git!) so users can prove signature denial locally without network dependency. |
 | **R6** | **Webhook bootstrap deadlock / cert-manager bloat** if webhooks are enabled by default. | Medium | Medium | Resolved via ADR-0009: CRD CEL validation + in-controller defaulting by default; webhook overlay opt-in only. |
-| **R7** | **Version drift / deprecated APIs** (e.g. Gateway API, Kyverno v2/v1, kube-prometheus-stack, Ingress NGINX EOL March 2026). | Medium | Medium | Verify and pin current stable versions in P0 before scaffolding; enable Dependabot/Renovate; document exact verified versions in `DECISIONS.md` or `Makefile`. |
+| **R7** | **Version drift / deprecated APIs** (e.g. Gateway API, Kyverno v2/v1, kube-prometheus-stack, Ingress NGINX EOL March 2026). | Medium | Medium | Verify and pin current stable versions before deployment; enable Dependabot/Renovate; document exact verified versions in `DECISIONS.md` or `Makefile`. |
 | **R8** | **GitHub Actions `kind` e2e flakiness / timeout** on shared runners. | Medium | Low | Keep CI e2e minimal (Envoy Gateway + operator + sample-app only; full Argo CD/Tempo stack optional nightly or manual dispatch). Pre-load locally built images via `kind load docker-image`. |
-
----
-
-## 10. Project Approvals Block (Fill Before Phase 0 Dispatch)
-
-Per `UNIVERSAL_PROJECT_GENERATOR_TEMPLATE.md` Part C and `AGENTS.md §2`. Blank lines mean **not approved**.
-
-```text
-PROJECT APPROVALS (kube-paas; quote verbatim in each Decision log that relies on one)
-
-A0  Verification waiver (Phase 0 only, if no Makefile exists yet): "" | default: seed Makefile created by human
-A1  Commit authorization: "none (all commits handled strictly by human via save-ai script)"
-A2  Fixture hosts beyond loopback: "" | default: 127.0.0.1 and localhost only (curl --resolve hello.local:80:127.0.0.1)
-A3  Dependencies to add or upgrade (Go modules, Helm charts, CLI tools): "" | list exact module@version or chart@version
-A4  Tier 2 live cloud / optional Terraform (Phase 7 Stretch #2): "not approved"
-A5  Multi-file phase scopes (JOB.md Escalation) & CI workflows (.github/workflows/*): "" | approve per phase P0..P7
-A6  Image pulls (kind, Envoy Gateway, Argo CD, Kyverno, kube-prometheus-stack, Tempo, OTel Collector): "" | list registry/image:tag
-```

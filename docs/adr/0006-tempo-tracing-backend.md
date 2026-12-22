@@ -2,7 +2,6 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §3, §8, §11 Q4 (Tempo vs Jaeger on laptop-sized cluster)
 
 ## Context
 

@@ -2,6 +2,8 @@
 
 Go operator (kubebuilder) and GitOps platform that provisions apps from a single CRD. Argo CD, Kyverno policy gates, OTel tracing, signed images. Commit-to-prod in under 2 minutes.
 
+![kube-pass 30-second live demo](./docs/demo.gif)
+
 Declare an app in one YAML manifest:
 
 ```yaml

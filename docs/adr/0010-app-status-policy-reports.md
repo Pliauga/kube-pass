@@ -2,7 +2,6 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §11 Q5 (should `App` status surface policy-report results from Kyverno?)
 
 ## Context
 

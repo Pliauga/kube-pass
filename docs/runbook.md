@@ -7,7 +7,7 @@ Quick operational commands for the local `kind` platform (`kube-paas`).
 ```bash
 make up          # Create 3-node kind cluster, build/load local images, install Envoy Gateway + Argo CD + operator + dev App
 make demo        # Wait for App/hello Ready=True and assert HTTP 200 on http://hello.local:80/
-make verify      # Offline verification suite (Contracts 0..5 + lint + envtest >= 80% coverage)
+make verify      # Verification suite (unit, envtest >= 80%, schema, policies, alerts, lint)
 make test-e2e    # Live kind e2e test (TestAppE2E)
 make down        # Delete the kind cluster
 ```
@@ -60,7 +60,7 @@ kubectl get policyreport -A
 ```
 
 ### Laptop Memory Check
-Measured full-stack 3-node steady-state footprint: **~5.21 GiB** inside a `7.75 GiB` Docker VM.
+Measured full-stack 3-node steady-state footprint: **~5.36 GiB** with Cilium, Kyverno, and observability (**~5.60 GiB** with optional webhook and Argo Rollouts) inside a `7.75 GiB` Docker VM.
 ```bash
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}'
 ```

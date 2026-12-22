@@ -2,11 +2,10 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
-- **Resolves:** Brief §3, §8 (Argo vs Flux)
 
 ## Context
 
-The platform requires a declarative GitOps controller managing both platform add-ons (in dependency order) and application overlays (`dev` and `prod`). On a laptop-sized `kind` cluster, sync-wave visualization and clear promotion UX are important for a 5–10 minute portfolio review.
+The platform requires a declarative GitOps controller managing both platform add-ons (in dependency order) and application overlays (`dev` and `prod`). On a laptop-sized `kind` cluster, sync-wave visualization and clear promotion UX make local evaluation straightforward.
 
 ## Decision
 

@@ -4,18 +4,18 @@ Index of architectural decisions for `kube-paas`. Each ADR follows a lightweight
 
 ## Index
 
-| ADR | Title | Status | Resolves |
-| :---: | :--- | :---: | :--- |
-| [0001](docs/adr/0001-custom-operator-vs-helm.md) | Custom Go Operator vs Helm Chart for App Abstraction | Accepted | Brief §8 |
-| [0002](docs/adr/0002-argocd-vs-flux.md) | Argo CD (App-of-Apps) vs Flux for GitOps | Accepted | Brief §3, §8 |
-| [0003](docs/adr/0003-gateway-api-envoy-gateway.md) | Envoy Gateway as Gateway API Implementation | Accepted | Brief §3, §8, §11 Q1 |
-| [0004](docs/adr/0004-single-repo-gitops-layout.md) | Single Monorepo with `gitops/` vs Separate GitOps Repo | Accepted | Brief §5.1, §8, §11 Q3 |
-| [0005](docs/adr/0005-kyverno-policy-engine.md) | Kyverno vs OPA Gatekeeper for Policy-as-Code | Accepted | Brief §3, §5.2, §8 |
-| [0006](docs/adr/0006-tempo-tracing-backend.md) | Grafana Tempo (Single Binary) vs Jaeger for Tracing | Accepted | Brief §3, §8, §11 Q4 |
-| [0007](docs/adr/0007-testing-strategy.md) | Three-Layer Testing Strategy (Unit, envtest, kind E2E) | Accepted | Brief §4.4, §8 |
-| [0008](docs/adr/0008-dev-prod-promotion-model.md) | Environment Promotion Model (`dev` Auto-Sync, `prod` PR-Promoted) | Accepted | Brief §5.1, §8 |
-| [0009](docs/adr/0009-in-controller-defaulting-vs-webhook.md) | In-Controller Defaulting + CEL Validation vs Admission Webhooks | Accepted | Brief §4.3, §11 Q2 |
-| [0010](docs/adr/0010-app-status-policy-reports.md) | Optional Read-Only `PolicyCompliant` Condition in `App.status` | Accepted | Brief §11 Q5 |
+| ADR | Title | Status |
+| :---: | :--- | :---: |
+| [0001](docs/adr/0001-custom-operator-vs-helm.md) | Custom Go Operator vs Helm Chart for App Abstraction | Accepted |
+| [0002](docs/adr/0002-argocd-vs-flux.md) | Argo CD (App-of-Apps) vs Flux for GitOps | Accepted |
+| [0003](docs/adr/0003-gateway-api-envoy-gateway.md) | Envoy Gateway as Gateway API Implementation | Accepted |
+| [0004](docs/adr/0004-single-repo-gitops-layout.md) | Single Monorepo with `gitops/` vs Separate GitOps Repo | Accepted |
+| [0005](docs/adr/0005-kyverno-policy-engine.md) | Kyverno vs OPA Gatekeeper for Policy-as-Code | Accepted |
+| [0006](docs/adr/0006-tempo-tracing-backend.md) | Grafana Tempo (Single Binary) vs Jaeger for Tracing | Accepted |
+| [0007](docs/adr/0007-testing-strategy.md) | Three-Layer Testing Strategy (Unit, envtest, kind E2E) | Accepted |
+| [0008](docs/adr/0008-dev-prod-promotion-model.md) | Environment Promotion Model (`dev` Auto-Sync, `prod` PR-Promoted) | Accepted |
+| [0009](docs/adr/0009-in-controller-defaulting-vs-webhook.md) | In-Controller Defaulting + CEL Validation vs Admission Webhooks | Accepted |
+| [0010](docs/adr/0010-app-status-policy-reports.md) | Optional Read-Only `PolicyCompliant` Condition in `App.status` | Accepted |
 
 ## ADR Template
 
@@ -24,7 +24,6 @@ Index of architectural decisions for `kube-paas`. Each ADR follows a lightweight
 
 - **Status:** Proposed | Accepted | Superseded by ADR-XXXX
 - **Date:** YYYY-MM-DD
-- **Resolves:** <brief section or question>
 
 ## Context
 <Problem, constraints, and forces.>
