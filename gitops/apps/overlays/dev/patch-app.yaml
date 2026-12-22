@@ -3,7 +3,7 @@ kind: App
 metadata:
   name: hello
 spec:
-  image: ghcr.io/pliauga/sample-app:e2e
+  image: ghcr.io/pliauga/sample-app:sha-70d16f8
   replicas: 1
   expose:
     host: hello.local
