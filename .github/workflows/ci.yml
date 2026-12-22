@@ -78,6 +78,7 @@ jobs:
         with:
           scan-type: fs
           scan-ref: .
+          cache-dir: ${{ runner.temp }}/trivy-cache
           format: table
           exit-code: "1"
           ignore-unfixed: true
@@ -207,6 +208,7 @@ jobs:
         with:
           scan-type: image
           image-ref: ${{ env.SAMPLE_APP_IMAGE }}:scan
+          cache-dir: ${{ runner.temp }}/trivy-cache
           format: table
           exit-code: "1"
           ignore-unfixed: true
@@ -226,6 +228,7 @@ jobs:
         with:
           scan-type: image
           image-ref: ${{ env.OPERATOR_IMAGE }}:scan
+          cache-dir: ${{ runner.temp }}/trivy-cache
           format: table
           exit-code: "1"
           ignore-unfixed: true
@@ -299,6 +302,8 @@ jobs:
         with:
           base: main
           branch: "ci/bump-dev-${{ steps.meta.outputs.tag }}"
+          add-paths: |
+            gitops/apps/overlays/dev/patch-app.yaml
           title: "chore(gitops): bump dev sample-app to ${{ steps.meta.outputs.tag }}"
           commit-message: "chore(gitops): bump dev sample-app to ${{ steps.meta.outputs.tag }}"
           body: |
