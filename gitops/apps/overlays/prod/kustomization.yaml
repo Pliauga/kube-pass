@@ -2,6 +2,11 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: prod
 resources:
-  - ../../base
+- ../../base
 patches:
-  - path: patch-app.yaml
+- path: patch-app.yaml
+images:
+- name: ghcr.io/pliauga/sample-app
+  newName: ghcr.io/pliauga/sample-app
+  newTag: v0.1.1
+  digest: sha256:1cfa987901b527c0629fa80f2dc95241a1facefa36ddffdd2f12013196576eaa
