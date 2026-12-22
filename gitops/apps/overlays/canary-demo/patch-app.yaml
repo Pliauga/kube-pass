@@ -1,0 +1,24 @@
+apiVersion: platform.pliauga.dev/v1alpha1
+kind: App
+metadata:
+  name: hello
+spec:
+  image: ghcr.io/pliauga/sample-app:e2e
+  replicas: 2
+  expose:
+    host: hello.local
+  metrics:
+    enabled: true
+  rollout:
+    strategy: canary
+    steps:
+      - setWeight: 20
+      - pause:
+          duration: 15s
+      - setWeight: 50
+      - pause:
+          duration: 15s
+    analysis:
+      enabled: true
+      maxErrorRate: "0.05"
+      maxP95LatencyMs: 300

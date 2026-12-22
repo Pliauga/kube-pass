@@ -24,15 +24,72 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1alpha1 "github.com/Pliauga/kube-paas/operator/api/v1alpha1"
 )
 
-// BuildStatus computes the next AppStatus purely from observed child state and any reconcile error.
+// WorkloadStatus captures normalized replica status from a Deployment or an Argo Rollout.
+type WorkloadStatus struct {
+	DesiredReplicas   int32
+	AvailableReplicas int32
+	ReadyReplicas     int32
+	UpdatedReplicas   int32
+}
+
+// ExtractRolloutStatus reads replica counters from an unstructured argoproj.io/v1alpha1 Rollout.
+func ExtractRolloutStatus(ro *unstructured.Unstructured) *WorkloadStatus {
+	if ro == nil {
+		return nil
+	}
+	specReplicas, hasSpecReplicas, _ := unstructured.NestedInt64(ro.Object, "spec", "replicas")
+	statusReplicas, _, _ := unstructured.NestedInt64(ro.Object, "status", "replicas")
+	available, _, _ := unstructured.NestedInt64(ro.Object, "status", "availableReplicas")
+	ready, _, _ := unstructured.NestedInt64(ro.Object, "status", "readyReplicas")
+	updated, _, _ := unstructured.NestedInt64(ro.Object, "status", "updatedReplicas")
+
+	desired := statusReplicas
+	if hasSpecReplicas {
+		desired = specReplicas
+	}
+	return &WorkloadStatus{
+		DesiredReplicas:   int32(desired),
+		AvailableReplicas: int32(available),
+		ReadyReplicas:     int32(ready),
+		UpdatedReplicas:   int32(updated),
+	}
+}
+
+// BuildStatus computes the next AppStatus purely from observed Deployment state and any reconcile error.
 func BuildStatus(
 	app *platformv1alpha1.App,
 	eff EffectiveAppSpec,
 	dep *appsv1.Deployment,
+	managed []platformv1alpha1.ManagedResource,
+	reconcileErr error,
+	errReason string,
+) platformv1alpha1.AppStatus {
+	var ws *WorkloadStatus
+	if dep != nil {
+		desired := dep.Status.Replicas
+		if dep.Spec.Replicas != nil {
+			desired = *dep.Spec.Replicas
+		}
+		ws = &WorkloadStatus{
+			DesiredReplicas:   desired,
+			AvailableReplicas: dep.Status.AvailableReplicas,
+			ReadyReplicas:     dep.Status.ReadyReplicas,
+			UpdatedReplicas:   dep.Status.UpdatedReplicas,
+		}
+	}
+	return BuildStatusFromWorkload(app, eff, ws, managed, reconcileErr, errReason)
+}
+
+// BuildStatusFromWorkload computes the next AppStatus from normalized Deployment/Rollout replica status.
+func BuildStatusFromWorkload(
+	app *platformv1alpha1.App,
+	eff EffectiveAppSpec,
+	ws *WorkloadStatus,
 	managed []platformv1alpha1.ManagedResource,
 	reconcileErr error,
 	errReason string,
@@ -76,13 +133,9 @@ func BuildStatus(
 	}
 
 	var desired, available int32
-	if dep != nil {
-		if dep.Spec.Replicas != nil {
-			desired = *dep.Spec.Replicas
-		} else {
-			desired = dep.Status.Replicas
-		}
-		available = dep.Status.AvailableReplicas
+	if ws != nil {
+		desired = ws.DesiredReplicas
+		available = ws.AvailableReplicas
 	}
 	st.DesiredReplicas = desired
 	st.AvailableReplicas = available

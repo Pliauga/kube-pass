@@ -1,0 +1,67 @@
+# Opt-in overlay enabling the Argo Rollouts Gateway API traffic-router plugin
+# (argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi) for weighted Envoy Gateway
+# HTTPRoute (gateway.networking.k8s.io/v1) canary splits.
+#
+# Layer on top of the safe replica-ratio default (values-kind.yaml):
+#   helm upgrade --install argo-rollouts argo/argo-rollouts \
+#     --version 2.44.2 \
+#     -n argo-rollouts \
+#     -f gitops/platform/argo-rollouts/values-kind.yaml \
+#     -f gitops/platform/argo-rollouts/values-gatewayapi-kind.yaml
+#
+# Architecture note:
+#   Default below targets linux/arm64 (Apple Silicon Docker Desktop / kind).
+#   For linux/amd64 hosts, swap location and sha256 to:
+#     location: https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi/releases/download/v0.18.0/gatewayapi-plugin-linux-amd64
+#     sha256:   b18ffefd53416f3c630d655e938fdf5b5b38bbf724326e20a124556bb134720d
+#   Verify sha256 against the GitHub release assets when upgrading or running in CI.
+#
+# Security / readOnlyRootFilesystem note:
+#   argo/argo-rollouts chart 2.44.2 already mounts writable emptyDir volumes at
+#   /home/argo-rollouts/plugin-bin and /tmp, so readOnlyRootFilesystem: true in
+#   values-kind.yaml works without weakening podSecurityContext/containerSecurityContext.
+#   (In egress-restricted clusters, consider pre-loading the binary via an initContainer
+#   and using a file:// location instead of HTTPS download at controller startup.)
+#
+# Operator note (required later for weighted splits):
+#   Rollout must set:
+#     spec.strategy.canary.trafficRouting.plugins["argoproj-labs/gatewayAPI"]:
+#       httpRoute: <app.Name>
+#       namespace: <app.Namespace>
+#   HTTPRoute (<app.Namespace>/<app.Name>) must list both stable (<app.Name>) and
+#   canary (<app.Name>-canary) Services under spec.rules[].backendRefs with weights,
+#   and operator reconciliation must avoid overwriting plugin-managed weights.
+
+controller:
+  trafficRouterPlugins:
+    - name: "argoproj-labs/gatewayAPI"
+      location: "https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi/releases/download/v0.18.0/gatewayapi-plugin-linux-arm64"
+      sha256: "bf1a49a6bc052d4f1ad68b347bd0c365895f3d10cbe95b04f0ec015a558bf44a"
+
+# Keep built-in providerRBAC.providers.* disabled (chart 2.44.2's gatewayAPI preset
+# grants tcproutes/tlsroutes/udproutes/grpcroutes and omits patch) and add only the
+# least-privilege rule needed for HTTPRoute weight updates.
+providerRBAC:
+  enabled: true
+  providers:
+    istio: false
+    smi: false
+    ambassador: false
+    awsLoadBalancerController: false
+    awsAppMesh: false
+    traefik: false
+    apisix: false
+    contour: false
+    glooPlatform: false
+    gatewayAPI: false
+  additionalRules:
+    - apiGroups:
+        - gateway.networking.k8s.io
+      resources:
+        - httproutes
+      verbs:
+        - get
+        - list
+        - watch
+        - patch
+        - update

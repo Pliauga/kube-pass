@@ -1,0 +1,21 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: kube-paas-selfsigned-issuer
+  namespace: operator-system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kube-paas-webhook-serving-cert
+  namespace: operator-system
+spec:
+  dnsNames:
+    - operator-webhook-service.operator-system.svc
+    - operator-webhook-service.operator-system.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: kube-paas-selfsigned-issuer
+  secretName: webhook-server-cert

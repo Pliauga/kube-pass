@@ -1,11 +1,10 @@
-# Lean kind values for grafana/tempo (1.24.4, single binary).
+# Lean kind values for grafana-community/tempo (3.2.2, single binary).
 # Tuned for a 16 GB developer laptop.
 fullnameOverride: tempo
 replicas: 1
 
 tempo:
   retention: 6h
-  memBallastSizeMbs: 128
   metricsGenerator:
     enabled: false
   receivers:

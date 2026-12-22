@@ -28,6 +28,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -59,12 +60,21 @@ const (
 	labelCostTier      = "platform.pliauga.dev/cost-tier"
 	labelNamespaceName = "kubernetes.io/metadata.name"
 
-	kindDeployment = "Deployment"
-	kindPod        = "Pod"
-	keyApp         = "app"
-	keyName        = "name"
-	keyNamespace   = "namespace"
-	keyKind        = "kind"
+	kindDeployment       = "Deployment"
+	kindRollout          = "Rollout"
+	kindAnalysisTemplate = "AnalysisTemplate"
+	kindPod              = "Pod"
+	keyApp               = "app"
+	keyName              = "name"
+	keyNamespace         = "namespace"
+	keyKind              = "kind"
+	keyPrometheus        = "prometheus"
+	keyMetadata          = "metadata"
+	keyLabels            = "labels"
+	keySpec              = "spec"
+	keyInterval          = "interval"
+	argoRolloutsGroup    = "argoproj.io"
+	argoRolloutsVersion  = "v1alpha1"
 )
 
 // SelectorLabels returns the immutable selector labels shared across Deployment, Service, and NetworkPolicy.
@@ -138,12 +148,7 @@ func buildContainerEnv(app *platformv1alpha1.App, eff EffectiveAppSpec) []corev1
 	return env
 }
 
-// BuildDeployment constructs the hardened Deployment for an App.
-// When eff.Autoscaling is set, Spec.Replicas is left nil so HPA owns replica scaling without conflict.
-func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.Deployment {
-	labels := StandardLabels(app, eff)
-	selector := SelectorLabels(app)
-
+func buildPodTemplateSpec(app *platformv1alpha1.App, eff EffectiveAppSpec, labels map[string]string) corev1.PodTemplateSpec {
 	nonRoot := true
 	readOnlyRootFS := true
 	allowPrivEsc := false
@@ -151,6 +156,86 @@ func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.De
 	uid := NonRootUID
 
 	tmpMount := corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"}
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: labels,
+		},
+		Spec: corev1.PodSpec{
+			ServiceAccountName:           eff.ServiceAccountName,
+			AutomountServiceAccountToken: &automountToken,
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot: &nonRoot,
+				RunAsUser:    &uid,
+				RunAsGroup:   &uid,
+				FSGroup:      &uid,
+				SeccompProfile: &corev1.SeccompProfile{
+					Type: corev1.SeccompProfileTypeRuntimeDefault,
+				},
+			},
+			Containers: []corev1.Container{
+				{
+					Name:            keyApp,
+					Image:           eff.Image,
+					ImagePullPolicy: corev1.PullIfNotPresent,
+					Ports: []corev1.ContainerPort{
+						{
+							Name:          "http",
+							ContainerPort: eff.Port,
+							Protocol:      corev1.ProtocolTCP,
+						},
+					},
+					Env:          buildContainerEnv(app, eff),
+					Resources:    eff.Resources,
+					VolumeMounts: []corev1.VolumeMount{tmpMount},
+					SecurityContext: &corev1.SecurityContext{
+						AllowPrivilegeEscalation: &allowPrivEsc,
+						ReadOnlyRootFilesystem:   &readOnlyRootFS,
+						RunAsNonRoot:             &nonRoot,
+						RunAsUser:                &uid,
+						Capabilities: &corev1.Capabilities{
+							Drop: []corev1.Capability{"ALL"},
+						},
+					},
+					ReadinessProbe: &corev1.Probe{
+						ProbeHandler: corev1.ProbeHandler{
+							HTTPGet: &corev1.HTTPGetAction{
+								Path: eff.ReadinessPath,
+								Port: intstr.FromString("http"),
+							},
+						},
+						InitialDelaySeconds: 5,
+						PeriodSeconds:       10,
+					},
+					LivenessProbe: &corev1.Probe{
+						ProbeHandler: corev1.ProbeHandler{
+							HTTPGet: &corev1.HTTPGetAction{
+								Path: eff.LivenessPath,
+								Port: intstr.FromString("http"),
+							},
+						},
+						InitialDelaySeconds: 10,
+						PeriodSeconds:       15,
+					},
+				},
+			},
+			Volumes: []corev1.Volume{
+				{
+					Name: "tmp",
+					VolumeSource: corev1.VolumeSource{
+						EmptyDir: &corev1.EmptyDirVolumeSource{},
+					},
+				},
+			},
+		},
+	}
+}
+
+// BuildDeployment constructs the hardened Deployment for an App.
+// When eff.Autoscaling is set, Spec.Replicas is left nil so HPA owns replica scaling without conflict.
+func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.Deployment {
+	labels := StandardLabels(app, eff)
+	selector := SelectorLabels(app)
+
 	dep := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appsv1.SchemeGroupVersion.String(),
@@ -165,78 +250,7 @@ func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.De
 			Selector: &metav1.LabelSelector{
 				MatchLabels: selector,
 			},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: labels,
-				},
-				Spec: corev1.PodSpec{
-					ServiceAccountName:           eff.ServiceAccountName,
-					AutomountServiceAccountToken: &automountToken,
-					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: &nonRoot,
-						RunAsUser:    &uid,
-						RunAsGroup:   &uid,
-						FSGroup:      &uid,
-						SeccompProfile: &corev1.SeccompProfile{
-							Type: corev1.SeccompProfileTypeRuntimeDefault,
-						},
-					},
-					Containers: []corev1.Container{
-						{
-							Name:            keyApp,
-							Image:           eff.Image,
-							ImagePullPolicy: corev1.PullIfNotPresent,
-							Ports: []corev1.ContainerPort{
-								{
-									Name:          "http",
-									ContainerPort: eff.Port,
-									Protocol:      corev1.ProtocolTCP,
-								},
-							},
-							Env:          buildContainerEnv(app, eff),
-							Resources:    eff.Resources,
-							VolumeMounts: []corev1.VolumeMount{tmpMount},
-							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: &allowPrivEsc,
-								ReadOnlyRootFilesystem:   &readOnlyRootFS,
-								RunAsNonRoot:             &nonRoot,
-								RunAsUser:                &uid,
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
-							},
-							ReadinessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									HTTPGet: &corev1.HTTPGetAction{
-										Path: eff.ReadinessPath,
-										Port: intstr.FromString("http"),
-									},
-								},
-								InitialDelaySeconds: 5,
-								PeriodSeconds:       10,
-							},
-							LivenessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									HTTPGet: &corev1.HTTPGetAction{
-										Path: eff.LivenessPath,
-										Port: intstr.FromString("http"),
-									},
-								},
-								InitialDelaySeconds: 10,
-								PeriodSeconds:       15,
-							},
-						},
-					},
-					Volumes: []corev1.Volume{
-						{
-							Name: "tmp",
-							VolumeSource: corev1.VolumeSource{
-								EmptyDir: &corev1.EmptyDirVolumeSource{},
-							},
-						},
-					},
-				},
-			},
+			Template: buildPodTemplateSpec(app, eff, labels),
 		},
 	}
 
@@ -249,6 +263,15 @@ func BuildDeployment(app *platformv1alpha1.App, eff EffectiveAppSpec) *appsv1.De
 
 // BuildService constructs the ClusterIP Service fronting an App.
 func BuildService(app *platformv1alpha1.App, eff EffectiveAppSpec) *corev1.Service {
+	return buildServiceWithName(app, eff, app.Name)
+}
+
+// BuildCanaryService constructs the canary ClusterIP Service referenced by an Argo Rollout.
+func BuildCanaryService(app *platformv1alpha1.App, eff EffectiveAppSpec) *corev1.Service {
+	return buildServiceWithName(app, eff, canaryServiceName(app.Name))
+}
+
+func buildServiceWithName(app *platformv1alpha1.App, eff EffectiveAppSpec, name string) *corev1.Service {
 	labels := StandardLabels(app, eff)
 	return &corev1.Service{
 		TypeMeta: metav1.TypeMeta{
@@ -256,7 +279,7 @@ func BuildService(app *platformv1alpha1.App, eff EffectiveAppSpec) *corev1.Servi
 			Kind:       "Service",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      app.Name,
+			Name:      name,
 			Namespace: app.Namespace,
 			Labels:    labels,
 		},
@@ -359,7 +382,7 @@ func BuildNetworkPolicy(app *platformv1alpha1.App, eff EffectiveAppSpec) *networ
 								MatchLabels: map[string]string{labelNamespaceName: MonitoringNamespace},
 							},
 							PodSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{labelAppName: "prometheus"},
+								MatchLabels: map[string]string{labelAppName: keyPrometheus},
 							},
 						},
 					},
@@ -389,6 +412,45 @@ func serviceMonitorGVK() schema.GroupVersionKind {
 	}
 }
 
+func rolloutGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{
+		Group:   argoRolloutsGroup,
+		Version: argoRolloutsVersion,
+		Kind:    kindRollout,
+	}
+}
+
+func analysisTemplateGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{
+		Group:   argoRolloutsGroup,
+		Version: argoRolloutsVersion,
+		Kind:    kindAnalysisTemplate,
+	}
+}
+
+func canaryServiceName(appName string) string {
+	return appName + "-canary"
+}
+
+func analysisTemplateName(appName string) string {
+	return appName + "-slo"
+}
+
+func isCanary(eff EffectiveAppSpec) bool {
+	return eff.RolloutStrategy == platformv1alpha1.RolloutStrategyCanary
+}
+
+var promQLLabelEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`"`, `\"`,
+	"\n", `\n`,
+	"\r", `\r`,
+)
+
+func escapePromQLLabelValue(val string) string {
+	return promQLLabelEscaper.Replace(val)
+}
+
 func toAnyMap(in map[string]string) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
@@ -408,6 +470,16 @@ func BuildHPA(app *platformv1alpha1.App, eff EffectiveAppSpec) *autoscalingv2.Ho
 		targetCPU = *eff.Autoscaling.TargetCPUUtilization
 	}
 
+	targetRef := autoscalingv2.CrossVersionObjectReference{
+		APIVersion: appsv1.SchemeGroupVersion.String(),
+		Kind:       kindDeployment,
+		Name:       app.Name,
+	}
+	if isCanary(eff) {
+		targetRef.APIVersion = argoRolloutsGroup + "/" + argoRolloutsVersion
+		targetRef.Kind = kindRollout
+	}
+
 	return &autoscalingv2.HorizontalPodAutoscaler{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: autoscalingv2.SchemeGroupVersion.String(),
@@ -419,13 +491,9 @@ func BuildHPA(app *platformv1alpha1.App, eff EffectiveAppSpec) *autoscalingv2.Ho
 			Labels:    StandardLabels(app, eff),
 		},
 		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
-			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
-				APIVersion: appsv1.SchemeGroupVersion.String(),
-				Kind:       kindDeployment,
-				Name:       app.Name,
-			},
-			MinReplicas: &minReplicas,
-			MaxReplicas: eff.Autoscaling.MaxReplicas,
+			ScaleTargetRef: targetRef,
+			MinReplicas:    &minReplicas,
+			MaxReplicas:    eff.Autoscaling.MaxReplicas,
 			Metrics: []autoscalingv2.MetricSpec{
 				{
 					Type: autoscalingv2.ResourceMetricSourceType,
@@ -471,12 +539,12 @@ func BuildHTTPRoute(app *platformv1alpha1.App, eff EffectiveAppSpec) *unstructur
 	}
 	u := &unstructured.Unstructured{
 		Object: map[string]any{
-			"metadata": map[string]any{
+			keyMetadata: map[string]any{
 				keyName:      app.Name,
 				keyNamespace: app.Namespace,
-				"labels":     toAnyMap(StandardLabels(app, eff)),
+				keyLabels:    toAnyMap(StandardLabels(app, eff)),
 			},
-			"spec": map[string]any{
+			keySpec: map[string]any{
 				"parentRefs": []any{
 					map[string]any{
 						keyName:      GatewayName,
@@ -516,25 +584,169 @@ func BuildHTTPRoute(app *platformv1alpha1.App, eff EffectiveAppSpec) *unstructur
 func BuildServiceMonitor(app *platformv1alpha1.App, eff EffectiveAppSpec) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{
 		Object: map[string]any{
-			"metadata": map[string]any{
+			keyMetadata: map[string]any{
 				keyName:      app.Name,
 				keyNamespace: app.Namespace,
-				"labels":     toAnyMap(StandardLabels(app, eff)),
+				keyLabels:    toAnyMap(StandardLabels(app, eff)),
 			},
-			"spec": map[string]any{
+			keySpec: map[string]any{
 				"selector": map[string]any{
 					"matchLabels": toAnyMap(SelectorLabels(app)),
 				},
 				"endpoints": []any{
 					map[string]any{
-						"port":     eff.MetricsPortName,
-						"path":     eff.MetricsPath,
-						"interval": eff.MetricsInterval,
+						"port":      eff.MetricsPortName,
+						"path":      eff.MetricsPath,
+						keyInterval: eff.MetricsInterval,
 					},
 				},
 			},
 		},
 	}
 	u.SetGroupVersionKind(serviceMonitorGVK())
+	return u
+}
+
+// BuildRollout constructs an unstructured argoproj.io/v1alpha1 Rollout matching
+// the exact pod security context, probes, resources, env, and labels of BuildDeployment.
+// When eff.Autoscaling is set, spec.replicas is omitted so HPA owns scaling.
+// Traffic routing plugin config is intentionally omitted by default so basic replica-ratio
+// canary rollouts work without installing external traffic-router binaries.
+func BuildRollout(app *platformv1alpha1.App, eff EffectiveAppSpec) (*unstructured.Unstructured, error) {
+	labels := StandardLabels(app, eff)
+	tpl := buildPodTemplateSpec(app, eff, labels)
+	tplMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&tpl)
+	if err != nil {
+		return nil, fmt.Errorf("convert rollout pod template to unstructured: %w", err)
+	}
+	if metaMap, ok := tplMap[keyMetadata].(map[string]any); ok {
+		delete(metaMap, "creationTimestamp")
+	}
+
+	steps := make([]any, 0, len(eff.CanarySteps))
+	for _, s := range eff.CanarySteps {
+		switch {
+		case s.SetWeight != nil:
+			steps = append(steps, map[string]any{
+				"setWeight": int64(*s.SetWeight),
+			})
+		case s.Pause != nil:
+			pauseMap := map[string]any{}
+			if s.Pause.Duration != "" {
+				pauseMap["duration"] = s.Pause.Duration
+			}
+			steps = append(steps, map[string]any{
+				"pause": pauseMap,
+			})
+		}
+	}
+
+	canary := map[string]any{
+		"canaryService": canaryServiceName(app.Name),
+		"stableService": app.Name,
+		"steps":         steps,
+	}
+	if eff.AnalysisEnabled {
+		analysis := map[string]any{
+			"templates": []any{
+				map[string]any{
+					"templateName": analysisTemplateName(app.Name),
+				},
+			},
+		}
+		if len(eff.CanarySteps) > 1 {
+			analysis["startingStep"] = int64(1)
+		}
+		canary["analysis"] = analysis
+	}
+
+	spec := map[string]any{
+		"selector": map[string]any{
+			"matchLabels": toAnyMap(SelectorLabels(app)),
+		},
+		"template": tplMap,
+		"strategy": map[string]any{
+			"canary": canary,
+		},
+	}
+	if eff.Autoscaling == nil && eff.Replicas != nil {
+		spec["replicas"] = int64(*eff.Replicas)
+	}
+
+	u := &unstructured.Unstructured{
+		Object: map[string]any{
+			keyMetadata: map[string]any{
+				keyName:      app.Name,
+				keyNamespace: app.Namespace,
+				keyLabels:    toAnyMap(labels),
+			},
+			keySpec: spec,
+		},
+	}
+	u.SetGroupVersionKind(rolloutGVK())
+	return u, nil
+}
+
+// BuildAnalysisTemplate constructs an unstructured argoproj.io/v1alpha1 AnalysisTemplate
+// querying Prometheus for namespace+app scoped 5xx error rate and p95 latency SLOs.
+func BuildAnalysisTemplate(app *platformv1alpha1.App, eff EffectiveAppSpec) *unstructured.Unstructured {
+	if !isCanary(eff) || !eff.AnalysisEnabled {
+		return nil
+	}
+
+	ns := escapePromQLLabelValue(app.Namespace)
+	job := escapePromQLLabelValue(app.Name)
+
+	// Queries direct sample-app metrics (matching observability/alerts/slo-rules.yaml definitions)
+	// so analysis works even when standalone recording rules are not installed.
+	errQuery := fmt.Sprintf(
+		`1 - (sum(rate(http_requests_total{namespace="%s",job="%s",status!~"5.."}[5m])) / (sum(rate(http_requests_total{namespace="%s",job="%s"}[5m])) > 0))`,
+		ns, job, ns, job,
+	)
+	latQuery := fmt.Sprintf(
+		`histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="%s",job="%s"}[5m]))) * 1000`,
+		ns, job,
+	)
+
+	u := &unstructured.Unstructured{
+		Object: map[string]any{
+			keyMetadata: map[string]any{
+				keyName:      analysisTemplateName(app.Name),
+				keyNamespace: app.Namespace,
+				keyLabels:    toAnyMap(StandardLabels(app, eff)),
+			},
+			keySpec: map[string]any{
+				"metrics": []any{
+					map[string]any{
+						keyName:            "error-rate",
+						keyInterval:        DefaultMetricsInterval,
+						"count":            int64(3),
+						"failureLimit":     int64(1),
+						"successCondition": fmt.Sprintf("len(result) == 0 || isNaN(result[0]) || result[0] <= %s", eff.AnalysisMaxErrorRate),
+						"provider": map[string]any{
+							keyPrometheus: map[string]any{
+								"address": DefaultPrometheusURL,
+								"query":   errQuery,
+							},
+						},
+					},
+					map[string]any{
+						keyName:            "p95-latency-ms",
+						keyInterval:        DefaultMetricsInterval,
+						"count":            int64(3),
+						"failureLimit":     int64(1),
+						"successCondition": fmt.Sprintf("len(result) == 0 || isNaN(result[0]) || result[0] <= %d", eff.AnalysisMaxP95Latency),
+						"provider": map[string]any{
+							keyPrometheus: map[string]any{
+								"address": DefaultPrometheusURL,
+								"query":   latQuery,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	u.SetGroupVersionKind(analysisTemplateGVK())
 	return u
 }

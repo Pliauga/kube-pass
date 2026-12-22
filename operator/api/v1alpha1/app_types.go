@@ -45,7 +45,71 @@ const (
 	PhaseDegraded = "Degraded"
 	// PhaseTerminating indicates the App is executing finalizer cleanup.
 	PhaseTerminating = "Terminating"
+
+	// RolloutStrategyDeployment uses a standard Kubernetes Deployment (default).
+	RolloutStrategyDeployment = "deployment"
+	// RolloutStrategyCanary uses an Argo Rollouts canary Rollout.
+	RolloutStrategyCanary = "canary"
 )
+
+// RolloutPause configures a pause step in a canary rollout.
+type RolloutPause struct {
+	// Duration is how long to pause before continuing (e.g. "30s", "5m").
+	// Omit to pause indefinitely until manually promoted.
+	// +kubebuilder:validation:Pattern=`^([1-9][0-9]*[smh])$`
+	// +optional
+	Duration string `json:"duration,omitempty"`
+}
+
+// CanaryStep defines a single progressive delivery step for a canary Rollout.
+// +kubebuilder:validation:XValidation:rule="has(self.setWeight) != has(self.pause)",message="each canary step must specify exactly one of setWeight or pause"
+type CanaryStep struct {
+	// SetWeight sets the percentage of canary traffic/replicas (1-100).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	SetWeight *int32 `json:"setWeight,omitempty"`
+
+	// Pause halts the rollout for the given duration (or indefinitely if duration is empty).
+	// +optional
+	Pause *RolloutPause `json:"pause,omitempty"`
+}
+
+// RolloutAnalysisSpec configures Prometheus-backed SLO analysis during canary rollouts.
+type RolloutAnalysisSpec struct {
+	// Enabled toggles AnalysisTemplate creation and attachment to the canary Rollout.
+	// +kubebuilder:default=false
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// MaxErrorRate is the maximum allowed 5xx error ratio (decimal in [0, 1], e.g. "0.05").
+	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]+)?|1(\.0+)?)$`
+	// +optional
+	MaxErrorRate string `json:"maxErrorRate,omitempty"`
+
+	// MaxP95LatencyMs is the maximum allowed p95 HTTP request latency in milliseconds.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxP95LatencyMs *int32 `json:"maxP95LatencyMs,omitempty"`
+}
+
+// RolloutSpec configures progressive delivery strategy for an App.
+// +kubebuilder:validation:XValidation:rule="!has(self.strategy) || self.strategy in ['deployment', 'canary']",message="rollout.strategy must be deployment or canary"
+type RolloutSpec struct {
+	// Strategy selects standard Deployment ("deployment") or Argo Rollouts canary ("canary").
+	// +kubebuilder:validation:Enum=deployment;canary
+	// +kubebuilder:default="deployment"
+	// +optional
+	Strategy string `json:"strategy,omitempty"`
+
+	// Steps defines ordered canary steps; platform supplies defaults when strategy is "canary" and steps are empty.
+	// +optional
+	Steps []CanaryStep `json:"steps,omitempty"`
+
+	// Analysis configures optional Prometheus SLO analysis for canary rollback.
+	// +optional
+	Analysis *RolloutAnalysisSpec `json:"analysis,omitempty"`
+}
 
 // AutoscalingSpec configures horizontal pod autoscaling for an App.
 // +kubebuilder:validation:XValidation:rule="self.maxReplicas >= self.minReplicas",message="maxReplicas must be greater than or equal to minReplicas"
@@ -205,6 +269,10 @@ type AppSpec struct {
 	// +kubebuilder:default="standard"
 	// +optional
 	CostTier string `json:"costTier,omitempty"`
+
+	// Rollout configures optional Argo Rollouts progressive canary delivery.
+	// +optional
+	Rollout *RolloutSpec `json:"rollout,omitempty"`
 }
 
 // ManagedResource identifies a child resource owned and reconciled by the operator.

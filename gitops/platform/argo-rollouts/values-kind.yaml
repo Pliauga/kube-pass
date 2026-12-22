@@ -1,0 +1,69 @@
+# Lean kind values for argo/argo-rollouts (chart 2.44.2 / appVersion v1.11.0).
+# Tuned for a 16 GB laptop running macOS/Linux Docker Desktop.
+#
+# Traffic routing note:
+# By default, the kube-paas operator omits spec.strategy.canary.trafficRouting so
+# Rollouts operate in basic replica-ratio canary mode without downloading external
+# traffic-router plugin binaries (e.g. argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi).
+# To opt into weighted Envoy Gateway HTTPRoute traffic splitting later:
+#   1. Layer gitops/platform/argo-rollouts/values-gatewayapi-kind.yaml on top of this file
+#      (enables argoproj-labs/gatewayAPI plugin + least-privilege httproutes RBAC).
+#   2. Ensure the Rollout sets spec.strategy.canary.trafficRouting.plugins["argoproj-labs/gatewayAPI"]
+#      referencing the App HTTPRoute (<app.Namespace>/<app.Name>) with both stable and canary
+#      Services in spec.rules[].backendRefs (not currently emitted by the operator).
+installCRDs: true
+keepCRDs: true
+
+clusterInstall: true
+
+controller:
+  replicas: 1
+  logging:
+    level: info
+    format: json
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 300m
+      memory: 192Mi
+  metrics:
+    enabled: false
+    serviceMonitor:
+      enabled: false
+  pdb:
+    enabled: false
+  trafficRouterPlugins: []
+
+# Keep dashboard disabled on lean laptop clusters (use kubectl argo rollouts CLI).
+dashboard:
+  enabled: false
+
+# Disable unused third-party traffic-router RBAC providers for least privilege in
+# default replica-ratio canary mode.
+providerRBAC:
+  enabled: false
+  providers:
+    istio: false
+    smi: false
+    ambassador: false
+    awsLoadBalancerController: false
+    awsAppMesh: false
+    traefik: false
+    apisix: false
+    contour: false
+    glooPlatform: false
+    gatewayAPI: false
+
+podSecurityContext:
+  runAsNonRoot: true
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  seccompProfile:
+    type: RuntimeDefault

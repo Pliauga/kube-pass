@@ -5,6 +5,12 @@ CLUSTER_NAME="${CLUSTER_NAME:-kube-paas}"
 REGISTRY="${REGISTRY:-ghcr.io/pliauga}"
 CNI="${CNI:-kindnet}"
 CILIUM_VERSION="${CILIUM_VERSION:-1.20.6}"
+WEBHOOKS="${WEBHOOKS:-false}"
+CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.22.0}"
+ROLLOUTS="${ROLLOUTS:-false}"
+ROLLOUTS_GW_API="${ROLLOUTS_GW_API:-false}"
+ARGO_ROLLOUTS_VERSION="${ARGO_ROLLOUTS_VERSION:-2.44.2}"
+GITOPS_REPO_URL="${GITOPS_REPO_URL:-}"
 ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION:-1.10.1}"
 ARGOCD_VERSION="${ARGOCD_VERSION:-10.20.12}"
 
@@ -57,14 +63,53 @@ helm upgrade --install argocd oci://ghcr.io/argoproj/argo-helm/argo-cd \
   -f gitops/platform/argocd/values-kind.yaml \
   --wait
 
+if [ "${WEBHOOKS}" = "true" ]; then
+  echo "Installing cert-manager ${CERT_MANAGER_VERSION}..."
+  helm repo add jetstack https://charts.jetstack.io >/dev/null 2>&1 || true
+  helm repo update jetstack >/dev/null
+  helm upgrade --install cert-manager jetstack/cert-manager \
+    --version "${CERT_MANAGER_VERSION}" \
+    --namespace cert-manager \
+    --create-namespace \
+    -f gitops/platform/cert-manager/values-kind.yaml \
+    --wait --timeout 5m
+fi
+
+if [ "${ROLLOUTS}" = "true" ]; then
+  echo "Installing Argo Rollouts ${ARGO_ROLLOUTS_VERSION}..."
+  helm repo add argo https://argoproj.github.io/argo-helm >/dev/null 2>&1 || true
+  helm repo update argo >/dev/null
+  ROLLOUTS_VALUES=(-f gitops/platform/argo-rollouts/values-kind.yaml)
+  if [ "${ROLLOUTS_GW_API}" = "true" ]; then
+    echo "Enabling opt-in Gateway API traffic-router plugin..."
+    ROLLOUTS_VALUES+=(-f gitops/platform/argo-rollouts/values-gatewayapi-kind.yaml)
+  fi
+  helm upgrade --install argo-rollouts argo/argo-rollouts \
+    --version "${ARGO_ROLLOUTS_VERSION}" \
+    --namespace argo-rollouts \
+    --create-namespace \
+    "${ROLLOUTS_VALUES[@]}" \
+    --wait --timeout 5m
+fi
+
 echo "Deploying kube-paas operator..."
-kustomize build gitops/platform/operator | kubectl apply --server-side -f -
-kubectl wait --for=condition=Established crd/apps.platform.pliauga.dev --timeout=120s
+if [ "${WEBHOOKS}" = "true" ]; then
+  kustomize build gitops/platform/operator-webhook | kubectl apply --server-side -f -
+  kubectl wait --for=condition=Established crd/apps.platform.pliauga.dev --timeout=120s
+  kubectl wait --for=condition=Ready certificate/kube-paas-webhook-serving-cert -n operator-system --timeout=120s
+else
+  kustomize build gitops/platform/operator | kubectl apply --server-side -f -
+  kubectl wait --for=condition=Established crd/apps.platform.pliauga.dev --timeout=120s
+fi
 kubectl rollout status deployment/operator-controller-manager -n operator-system --timeout=180s
 
 echo "Applying Argo CD AppProject and root App-of-Apps..."
 kubectl apply -f gitops/bootstrap/project.yaml
-kubectl apply -f gitops/bootstrap/root-app.yaml
+if [ -n "${GITOPS_REPO_URL}" ]; then
+  sed "s|repoURL: .*|repoURL: ${GITOPS_REPO_URL}|g" gitops/bootstrap/root-app.yaml | kubectl apply -f -
+else
+  kubectl apply -f gitops/bootstrap/root-app.yaml
+fi
 
 echo "Ensuring dev and prod namespaces exist..."
 kubectl create namespace dev --dry-run=client -o yaml | kubectl apply -f -

@@ -26,6 +26,10 @@ resources:
     cpu: 500m
     memory: 512Mi
 
+# Disable Cilium standalone Envoy DaemonSet (cluster uses Envoy Gateway instead).
+envoy:
+  enabled: false
+
 hubble:
   enabled: false
   relay:

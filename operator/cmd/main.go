@@ -37,6 +37,7 @@ import (
 
 	platformv1alpha1 "github.com/Pliauga/kube-paas/operator/api/v1alpha1"
 	"github.com/Pliauga/kube-paas/operator/internal/controller"
+	webhookv1alpha1 "github.com/Pliauga/kube-paas/operator/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -63,6 +64,8 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var watchPolicyReports bool
+	var enableWebhooks bool
+	var webhookEnforceSecretOwnership bool
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -85,6 +88,10 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	flag.BoolVar(&watchPolicyReports, "watch-policy-reports", false,
 		"Enable optional read-only PolicyReport status checks (ADR-0010).")
+	flag.BoolVar(&enableWebhooks, "enable-webhooks", false,
+		"Enable optional validating admission webhooks (requires TLS certificates).")
+	flag.BoolVar(&webhookEnforceSecretOwnership, "webhook-enforce-secret-ownership", true,
+		"Reject env secretKeyRef references to secrets not prefixed with <app.Name>-.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -108,23 +115,25 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	// Initial webhook TLS options
-	webhookTLSOpts := tlsOpts
-	webhookServerOptions := webhook.Options{
-		TLSOpts: webhookTLSOpts,
-		Port:    webhookPort,
+	var webhookServer webhook.Server
+	if enableWebhooks {
+		webhookTLSOpts := tlsOpts
+		webhookServerOptions := webhook.Options{
+			TLSOpts: webhookTLSOpts,
+			Port:    webhookPort,
+		}
+
+		if len(webhookCertPath) > 0 {
+			setupLog.Info("Initializing webhook certificate watcher using provided certificates",
+				"webhook-cert-path", webhookCertPath, "webhook-cert-name", webhookCertName, "webhook-cert-key", webhookCertKey)
+
+			webhookServerOptions.CertDir = webhookCertPath
+			webhookServerOptions.CertName = webhookCertName
+			webhookServerOptions.KeyName = webhookCertKey
+		}
+
+		webhookServer = webhook.NewServer(webhookServerOptions)
 	}
-
-	if len(webhookCertPath) > 0 {
-		setupLog.Info("Initializing webhook certificate watcher using provided certificates",
-			"webhook-cert-path", webhookCertPath, "webhook-cert-name", webhookCertName, "webhook-cert-key", webhookCertKey)
-
-		webhookServerOptions.CertDir = webhookCertPath
-		webhookServerOptions.CertName = webhookCertName
-		webhookServerOptions.KeyName = webhookCertKey
-	}
-
-	webhookServer := webhook.NewServer(webhookServerOptions)
 
 	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
 	// More info:
@@ -193,6 +202,16 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "app")
 		os.Exit(1)
+	}
+	if enableWebhooks {
+		if err := (&webhookv1alpha1.AppCustomValidator{
+			Client:                 mgr.GetClient(),
+			NamespaceReader:        mgr.GetAPIReader(),
+			EnforceSecretOwnership: webhookEnforceSecretOwnership,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "App")
+			os.Exit(1)
+		}
 	}
 	// +kubebuilder:scaffold:builder
 

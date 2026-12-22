@@ -1,0 +1,151 @@
+# Template for Pliauga/kube-paas: reusable workflow opening a prod promotion PR
+# in Pliauga/kube-paas-gitops updating BOTH:
+#   - apps/overlays/prod/kustomization.yaml   (ghcr.io/pliauga/sample-app @sha256:)
+#   - platform/operator/kustomization.yaml    (ghcr.io/pliauga/kube-paas-operator @sha256:)
+#
+# Usage from .github/workflows/release.yml (after release-and-promote builds/signs/attests):
+#   promote-prod-gitops:
+#     needs: release-and-promote
+#     uses: ./.github/workflows/release-promote-prod.yml
+#     with:
+#       release_tag: ${{ needs.release-and-promote.outputs.release_tag }}
+#       sample_app_digest: ${{ needs.release-and-promote.outputs.sample_app_digest }}
+#       operator_digest: ${{ needs.release-and-promote.outputs.operator_digest }}
+#     secrets:
+#       GITOPS_APP_ID: ${{ secrets.GITOPS_APP_ID }}
+#       GITOPS_APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+name: Promote Prod in kube-paas-gitops
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+      sample_app_digest:
+        description: "sample-app OCI manifest digest (sha256:...)"
+        required: true
+        type: string
+      operator_digest:
+        description: "kube-paas-operator OCI manifest digest (sha256:...)"
+        required: true
+        type: string
+    secrets:
+      GITOPS_APP_ID:
+        required: true
+      GITOPS_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GITOPS_REPO: Pliauga/kube-paas-gitops
+  SAMPLE_APP_IMAGE: ghcr.io/pliauga/sample-app
+  OPERATOR_IMAGE: ghcr.io/pliauga/kube-paas-operator
+
+jobs:
+  promote-prod:
+    name: Open prod promotion PR in kube-paas-gitops
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint scoped GitHub App token for kube-paas-gitops only
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.GITOPS_APP_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          owner: Pliauga
+          repositories: kube-paas-gitops
+
+      - name: Checkout kube-paas-gitops
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ steps.gitops-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Update prod overlay and operator kustomizations by @sha256 digest
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SAMPLE_APP_DIGEST: ${{ inputs.sample_app_digest }}
+          OPERATOR_DIGEST: ${{ inputs.operator_digest }}
+        run: |
+          python3 - <<'PY'
+          import os, re, yaml
+
+          tag = os.environ["RELEASE_TAG"]
+          sample_digest = os.environ["SAMPLE_APP_DIGEST"]
+          operator_digest = os.environ["OPERATOR_DIGEST"]
+
+          for label, digest in [("sample-app", sample_digest), ("operator", operator_digest)]:
+              if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit(f"invalid {label} digest format: {digest!r}")
+
+          # NOTE: Kustomize's default `images:` transformer only rewrites built-in
+          # workload kinds. Ensure apps/overlays/prod/ includes a Kustomize
+          # `configurations:` mapping for App.spec.image (or also patch
+          # apps/overlays/prod/patch-app.yaml to f"ghcr.io/pliauga/sample-app@{sample_digest}").
+          updates = [
+              (
+                  "apps/overlays/prod/kustomization.yaml",
+                  {
+                      "name": "ghcr.io/pliauga/sample-app",
+                      "newName": "ghcr.io/pliauga/sample-app",
+                      "newTag": tag,
+                      "digest": sample_digest,
+                  },
+              ),
+              (
+                  "platform/operator/kustomization.yaml",
+                  {
+                      "name": "controller",
+                      "newName": "ghcr.io/pliauga/kube-paas-operator",
+                      "newTag": tag,
+                      "digest": operator_digest,
+                  },
+              ),
+          ]
+
+          for path, image_entry in updates:
+              with open(path, encoding="utf-8") as f:
+                  data = yaml.safe_load(f)
+
+              images = [
+                  i for i in data.get("images", [])
+                  if i.get("name") != image_entry["name"]
+              ]
+              images.append(image_entry)
+              data["images"] = images
+
+              # Advance pinned remote operator base ref to the matching release tag.
+              if path == "platform/operator/kustomization.yaml":
+                  resources = []
+                  for r in data.get("resources", []):
+                      if isinstance(r, str) and "Pliauga/kube-paas//operator/config/default" in r:
+                          r = re.sub(r"\?ref=.*$", f"?ref={tag}", r)
+                      resources.append(r)
+                  data["resources"] = resources
+
+              with open(path, "w", encoding="utf-8") as f:
+                  yaml.safe_dump(data, f, sort_keys=False)
+          PY
+
+      - name: Open prod promotion PR
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ steps.gitops-token.outputs.token }}
+          branch: "release/promote-prod-${{ inputs.release_tag }}"
+          title: "chore(prod): promote sample-app and operator to ${{ inputs.release_tag }}"
+          commit-message: "chore(prod): promote sample-app and operator to ${{ inputs.release_tag }}"
+          body: |
+            Promotes desired state in `${{ env.GITOPS_REPO }}`:
+
+            - **App (`apps/overlays/prod/kustomization.yaml`):** `${{ env.SAMPLE_APP_IMAGE }}:${{ inputs.release_tag }}@${{ inputs.sample_app_digest }}`
+            - **Operator (`platform/operator/kustomization.yaml`):** `${{ env.OPERATOR_IMAGE }}:${{ inputs.release_tag }}@${{ inputs.operator_digest }}`
+
+            Release notes, keyless cosign signatures, and SPDX SBOM attestations are attached to release `${{ inputs.release_tag }}` in `Pliauga/kube-paas`.
+
+            > CODEOWNERS review is required for `/apps/overlays/prod/` and `/platform/`. After merge, trigger a **manual** Argo CD sync for `apps-prod`.
+          delete-branch: true

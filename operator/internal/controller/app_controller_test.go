@@ -411,4 +411,135 @@ var _ = Describe("App Controller", func() {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 	})
+
+	It("degrades gracefully with MissingCRD when strategy=canary and Rollouts CRD is absent, preserving existing Deployment", func() {
+		name := nextName("canary-missing-crd")
+		key := types.NamespacedName{Name: name, Namespace: namespace}
+		enabled := true
+		app := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image:   testImage,
+				Port:    8080,
+				Owner:   testOwner,
+				Metrics: &platformv1alpha1.MetricsSpec{Enabled: new(false)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+
+		reconciler, recorder := newReconciler()
+		reconcileTwice(reconciler, key)
+
+		var dep appsv1.Deployment
+		Expect(k8sClient.Get(ctx, key, &dep)).To(Succeed())
+
+		// Switch existing App from Deployment to canary without Rollouts CRD installed.
+		var got platformv1alpha1.App
+		Expect(k8sClient.Get(ctx, key, &got)).To(Succeed())
+		got.Spec.Rollout = &platformv1alpha1.RolloutSpec{
+			Strategy: platformv1alpha1.RolloutStrategyCanary,
+			Analysis: &platformv1alpha1.RolloutAnalysisSpec{Enabled: &enabled},
+		}
+		Expect(k8sClient.Update(ctx, &got)).To(Succeed())
+
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(30 * time.Second))
+
+		Expect(k8sClient.Get(ctx, key, &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseDegraded))
+		deg := meta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionDegraded)
+		Expect(deg).NotTo(BeNil())
+		Expect(deg.Status).To(Equal(metav1.ConditionTrue))
+		Expect(deg.Reason).To(Equal(reasonMissingCRD))
+		Eventually(recorder.Events).Should(Receive(ContainSubstring(reasonMissingCRD)))
+
+		// Existing Deployment must remain intact when Rollout CRD is unavailable.
+		Expect(k8sClient.Get(ctx, key, &dep)).To(Succeed())
+
+		Expect(k8sClient.Delete(ctx, &got)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("rejects invalid rollout specs via CRD CEL and schema validation", func() {
+		badStrategy := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-rollout-strategy"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image:   testImage,
+				Port:    8080,
+				Owner:   testOwner,
+				Rollout: &platformv1alpha1.RolloutSpec{Strategy: "bluegreen"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, badStrategy)).NotTo(Succeed())
+
+		w101 := int32(101)
+		badWeight := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-rollout-weight"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image: testImage,
+				Port:  8080,
+				Owner: testOwner,
+				Rollout: &platformv1alpha1.RolloutSpec{
+					Strategy: platformv1alpha1.RolloutStrategyCanary,
+					Steps:    []platformv1alpha1.CanaryStep{{SetWeight: &w101}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, badWeight)).NotTo(Succeed())
+
+		w20 := int32(20)
+		bothStep := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-rollout-step-both"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image: testImage,
+				Port:  8080,
+				Owner: testOwner,
+				Rollout: &platformv1alpha1.RolloutSpec{
+					Strategy: platformv1alpha1.RolloutStrategyCanary,
+					Steps: []platformv1alpha1.CanaryStep{{
+						SetWeight: &w20,
+						Pause:     &platformv1alpha1.RolloutPause{Duration: "10s"},
+					}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, bothStep)).NotTo(Succeed())
+
+		badErrRate := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-rollout-err"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image: testImage,
+				Port:  8080,
+				Owner: testOwner,
+				Rollout: &platformv1alpha1.RolloutSpec{
+					Strategy: platformv1alpha1.RolloutStrategyCanary,
+					Analysis: &platformv1alpha1.RolloutAnalysisSpec{
+						Enabled:      new(true),
+						MaxErrorRate: "1.5",
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, badErrRate)).NotTo(Succeed())
+
+		zeroLat := int32(0)
+		badLat := &platformv1alpha1.App{
+			ObjectMeta: metav1.ObjectMeta{Name: nextName("bad-rollout-lat"), Namespace: namespace},
+			Spec: platformv1alpha1.AppSpec{
+				Image: testImage,
+				Port:  8080,
+				Owner: testOwner,
+				Rollout: &platformv1alpha1.RolloutSpec{
+					Strategy: platformv1alpha1.RolloutStrategyCanary,
+					Analysis: &platformv1alpha1.RolloutAnalysisSpec{
+						Enabled:         new(true),
+						MaxP95LatencyMs: &zeroLat,
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, badLat)).NotTo(Succeed())
+	})
 })

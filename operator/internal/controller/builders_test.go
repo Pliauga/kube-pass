@@ -838,3 +838,344 @@ func TestPolicyReportsNoPrefixCollision(t *testing.T) {
 		t.Fatalf("unexpected condition: %+v", cond)
 	}
 }
+
+func TestRolloutDefaultsAndValidation(t *testing.T) {
+	app := baseApp()
+	app.Spec.Rollout = &platformv1alpha1.RolloutSpec{
+		Strategy: platformv1alpha1.RolloutStrategyCanary,
+	}
+	eff := ApplyDefaults(app.Spec)
+	if eff.RolloutStrategy != platformv1alpha1.RolloutStrategyCanary {
+		t.Fatalf("expected canary strategy, got %q", eff.RolloutStrategy)
+	}
+	if len(eff.CanarySteps) != 4 {
+		t.Fatalf("expected 4 default canary steps, got %d: %+v", len(eff.CanarySteps), eff.CanarySteps)
+	}
+	if eff.CanarySteps[0].SetWeight == nil || *eff.CanarySteps[0].SetWeight != 20 ||
+		eff.CanarySteps[1].Pause == nil || eff.CanarySteps[1].Pause.Duration != DefaultMetricsInterval ||
+		eff.CanarySteps[2].SetWeight == nil || *eff.CanarySteps[2].SetWeight != 50 ||
+		eff.CanarySteps[3].Pause == nil || eff.CanarySteps[3].Pause.Duration != DefaultMetricsInterval {
+		t.Fatalf("unexpected default canary steps: %+v", eff.CanarySteps)
+	}
+	if eff.AnalysisEnabled || eff.AnalysisMaxErrorRate != "" || eff.AnalysisMaxP95Latency != 0 {
+		t.Fatalf("expected analysis defaults omitted when disabled, got enabled=%v rate=%q lat=%d",
+			eff.AnalysisEnabled, eff.AnalysisMaxErrorRate, eff.AnalysisMaxP95Latency)
+	}
+	if err := ValidateEffectiveSpec(eff); err != nil {
+		t.Fatalf("expected valid default canary spec, got %v", err)
+	}
+
+	// Enabled analysis populates defaults only when enabled.
+	enabled := true
+	app.Spec.Rollout.Analysis = &platformv1alpha1.RolloutAnalysisSpec{Enabled: &enabled}
+	effAn := ApplyDefaults(app.Spec)
+	if !effAn.AnalysisEnabled || effAn.AnalysisMaxErrorRate != DefaultCanaryMaxErrorRate || effAn.AnalysisMaxP95Latency != DefaultCanaryMaxP95LatencyMs {
+		t.Fatalf("unexpected analysis defaults: enabled=%v rate=%q lat=%d",
+			effAn.AnalysisEnabled, effAn.AnalysisMaxErrorRate, effAn.AnalysisMaxP95Latency)
+	}
+	if err := ValidateEffectiveSpec(effAn); err != nil {
+		t.Fatalf("expected valid analysis defaults, got %v", err)
+	}
+
+	// Custom steps & analysis values preserved.
+	w10 := int32(10)
+	lat := int32(250)
+	app.Spec.Rollout.Steps = []platformv1alpha1.CanaryStep{
+		{SetWeight: &w10},
+		{Pause: &platformv1alpha1.RolloutPause{}},
+	}
+	app.Spec.Rollout.Analysis.MaxErrorRate = "0.02"
+	app.Spec.Rollout.Analysis.MaxP95LatencyMs = &lat
+	effCustom := ApplyDefaults(app.Spec)
+	if len(effCustom.CanarySteps) != 2 || *effCustom.CanarySteps[0].SetWeight != 10 {
+		t.Fatalf("expected custom steps preserved, got %+v", effCustom.CanarySteps)
+	}
+	if effCustom.AnalysisMaxErrorRate != "0.02" || effCustom.AnalysisMaxP95Latency != 250 {
+		t.Fatalf("expected custom analysis values preserved, got rate=%q lat=%d", effCustom.AnalysisMaxErrorRate, effCustom.AnalysisMaxP95Latency)
+	}
+
+	// Validation error cases.
+	badStrategy := eff
+	badStrategy.RolloutStrategy = "bluegreen"
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badStrategy)); !ok {
+		t.Fatal("expected ValidationError for unsupported rollout strategy")
+	}
+
+	badStepBoth := eff
+	badStepBoth.CanarySteps = []platformv1alpha1.CanaryStep{{SetWeight: &w10, Pause: &platformv1alpha1.RolloutPause{Duration: "10s"}}}
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badStepBoth)); !ok {
+		t.Fatal("expected ValidationError for canary step with both setWeight and pause")
+	}
+
+	badStepEmpty := eff
+	badStepEmpty.CanarySteps = []platformv1alpha1.CanaryStep{{}}
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badStepEmpty)); !ok {
+		t.Fatal("expected ValidationError for empty canary step")
+	}
+
+	badWeightVal := int32(101)
+	badWeight := eff
+	badWeight.CanarySteps = []platformv1alpha1.CanaryStep{{SetWeight: &badWeightVal}}
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badWeight)); !ok {
+		t.Fatal("expected ValidationError for setWeight > 100")
+	}
+
+	badPause := eff
+	badPause.CanarySteps = []platformv1alpha1.CanaryStep{{Pause: &platformv1alpha1.RolloutPause{Duration: "invalid"}}}
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badPause)); !ok {
+		t.Fatal("expected ValidationError for invalid pause duration")
+	}
+
+	badRate := effAn
+	badRate.AnalysisMaxErrorRate = "1.5"
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badRate)); !ok {
+		t.Fatal("expected ValidationError for maxErrorRate > 1")
+	}
+
+	badLat := effAn
+	badLat.AnalysisMaxP95Latency = 0
+	if _, ok := errors.AsType[*ValidationError](ValidateEffectiveSpec(badLat)); !ok {
+		t.Fatal("expected ValidationError for maxP95LatencyMs < 1")
+	}
+}
+
+func TestBuildRolloutAndCanaryService(t *testing.T) {
+	app := baseApp()
+	enabled := true
+	two := int32(2)
+	app.Spec.Replicas = &two
+	app.Spec.Rollout = &platformv1alpha1.RolloutSpec{
+		Strategy: platformv1alpha1.RolloutStrategyCanary,
+		Analysis: &platformv1alpha1.RolloutAnalysisSpec{Enabled: &enabled},
+	}
+	eff := ApplyDefaults(app.Spec)
+
+	dep := BuildDeployment(app, eff)
+	ro, err := BuildRollout(app, eff)
+	if err != nil {
+		t.Fatalf("BuildRollout error: %v", err)
+	}
+	if ro.GroupVersionKind() != rolloutGVK() {
+		t.Fatalf("unexpected Rollout GVK: %v", ro.GroupVersionKind())
+	}
+	if reps, found, rErr := unstructured.NestedInt64(ro.Object, "spec", "replicas"); rErr != nil || !found || reps != 2 {
+		t.Fatalf("expected spec.replicas=2, got %v found=%v err=%v", reps, found, rErr)
+	}
+	canarySvc, found, err := unstructured.NestedString(ro.Object, "spec", "strategy", "canary", "canaryService")
+	if err != nil || !found || canarySvc != canaryServiceName(app.Name) {
+		t.Fatalf("unexpected canaryService: %q found=%v err=%v", canarySvc, found, err)
+	}
+	stableSvc, found, err := unstructured.NestedString(ro.Object, "spec", "strategy", "canary", "stableService")
+	if err != nil || !found || stableSvc != app.Name {
+		t.Fatalf("unexpected stableService: %q found=%v err=%v", stableSvc, found, err)
+	}
+	if _, found, _ = unstructured.NestedMap(ro.Object, "spec", "strategy", "canary", "trafficRouting"); found {
+		t.Fatal("expected trafficRouting omitted by default for plugin-free canary")
+	}
+	startStep, found, err := unstructured.NestedInt64(ro.Object, "spec", "strategy", "canary", "analysis", "startingStep")
+	if err != nil || !found || startStep != 1 {
+		t.Fatalf("expected startingStep=1 with 4 default steps, got %v found=%v err=%v", startStep, found, err)
+	}
+	templates, found, err := unstructured.NestedSlice(ro.Object, "spec", "strategy", "canary", "analysis", "templates")
+	if err != nil || !found || len(templates) != 1 || templates[0].(map[string]any)["templateName"] != analysisTemplateName(app.Name) {
+		t.Fatalf("unexpected analysis templates: %+v err=%v", templates, err)
+	}
+
+	assertRolloutMatchesDeploymentHardening(t, dep, ro)
+
+	// Canary Service matches stable Service except name.
+	cSvc := BuildCanaryService(app, eff)
+	if cSvc.Name != canaryServiceName(app.Name) || cSvc.Namespace != app.Namespace {
+		t.Fatalf("unexpected canary Service metadata: %s/%s", cSvc.Namespace, cSvc.Name)
+	}
+	if cSvc.Spec.Selector[labelAppName] != app.Name || len(cSvc.Spec.Ports) != 1 || cSvc.Spec.Ports[0].Port != 8080 {
+		t.Fatalf("unexpected canary Service spec: %+v", cSvc.Spec)
+	}
+}
+
+func assertRolloutMatchesDeploymentHardening(t *testing.T, dep *appsv1.Deployment, ro *unstructured.Unstructured) {
+	t.Helper()
+	roContainer, found, _ := unstructured.NestedSlice(ro.Object, "spec", "template", "spec", "containers")
+	if !found || len(roContainer) != 1 {
+		t.Fatalf("expected 1 container in Rollout, got %+v", roContainer)
+	}
+	rc := roContainer[0].(map[string]any)
+	dc := dep.Spec.Template.Spec.Containers[0]
+	if rc["image"] != dc.Image || rc[keyName] != dc.Name {
+		t.Fatalf("Rollout container mismatch: got %+v want image=%q name=%q", rc, dc.Image, dc.Name)
+	}
+	roSC := rc["securityContext"].(map[string]any)
+	if roSC["readOnlyRootFilesystem"] != true || roSC["allowPrivilegeEscalation"] != false || roSC["runAsNonRoot"] != true {
+		t.Fatalf("Rollout container securityContext mismatch: %+v", roSC)
+	}
+	podSC, _, _ := unstructured.NestedMap(ro.Object, "spec", "template", "spec", "securityContext")
+	if podSC["runAsNonRoot"] != true || podSC["runAsUser"] != NonRootUID {
+		t.Fatalf("Rollout pod securityContext mismatch: %+v", podSC)
+	}
+}
+
+func TestBuildAnalysisTemplateAndCanaryHPA(t *testing.T) {
+	enabled := true
+	autoApp := baseApp()
+	autoApp.Spec.Autoscaling = &platformv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 5}
+	autoApp.Spec.Rollout = &platformv1alpha1.RolloutSpec{Strategy: platformv1alpha1.RolloutStrategyCanary}
+	autoEff := ApplyDefaults(autoApp.Spec)
+	autoRo, err := BuildRollout(autoApp, autoEff)
+	if err != nil {
+		t.Fatalf("BuildRollout autoscaling error: %v", err)
+	}
+	if _, found, _ := unstructured.NestedInt64(autoRo.Object, "spec", "replicas"); found {
+		t.Fatal("expected Rollout spec.replicas omitted when autoscaling is enabled")
+	}
+	hpa := BuildHPA(autoApp, autoEff)
+	if hpa == nil || hpa.Spec.ScaleTargetRef.Kind != kindRollout || hpa.Spec.ScaleTargetRef.APIVersion != "argoproj.io/v1alpha1" {
+		t.Fatalf("expected HPA targeting Rollout, got %+v", hpa)
+	}
+
+	// Single-step rollout omits startingStep so index is always in bounds.
+	oneStep := baseApp()
+	w100 := int32(100)
+	oneStep.Spec.Rollout = &platformv1alpha1.RolloutSpec{
+		Strategy: platformv1alpha1.RolloutStrategyCanary,
+		Steps:    []platformv1alpha1.CanaryStep{{SetWeight: &w100}},
+		Analysis: &platformv1alpha1.RolloutAnalysisSpec{Enabled: &enabled},
+	}
+	singleRo, err := BuildRollout(oneStep, ApplyDefaults(oneStep.Spec))
+	if err != nil {
+		t.Fatalf("BuildRollout single step error: %v", err)
+	}
+	if _, found, _ := unstructured.NestedInt64(singleRo.Object, "spec", "strategy", "canary", "analysis", "startingStep"); found {
+		t.Fatal("expected startingStep omitted for single-step canary")
+	}
+
+	// AnalysisTemplate returns nil when disabled or deployment mode.
+	if BuildAnalysisTemplate(autoApp, autoEff) != nil {
+		t.Fatal("expected nil AnalysisTemplate when analysis disabled")
+	}
+	if BuildAnalysisTemplate(baseApp(), ApplyDefaults(baseApp().Spec)) != nil {
+		t.Fatal("expected nil AnalysisTemplate for deployment strategy")
+	}
+
+	// AnalysisTemplate escapes hostile namespace/app characters safely for PromQL.
+	hostileApp := baseApp()
+	hostileApp.Namespace = `dev"}\nfoo\`
+	hostileApp.Name = `app"name\test`
+	hostileApp.Spec.Rollout = &platformv1alpha1.RolloutSpec{
+		Strategy: platformv1alpha1.RolloutStrategyCanary,
+		Analysis: &platformv1alpha1.RolloutAnalysisSpec{Enabled: &enabled},
+	}
+	at := BuildAnalysisTemplate(hostileApp, ApplyDefaults(hostileApp.Spec))
+	if at == nil || at.GroupVersionKind() != analysisTemplateGVK() {
+		t.Fatalf("unexpected AnalysisTemplate: %+v", at)
+	}
+	metrics, found, err := unstructured.NestedSlice(at.Object, "spec", "metrics")
+	if err != nil || !found || len(metrics) != 2 {
+		t.Fatalf("expected 2 SLO metrics, got %+v err=%v", metrics, err)
+	}
+	wantNS := `dev\"}\\nfoo\\`
+	wantJob := `app\"name\\test`
+	for _, m := range metrics {
+		prom := m.(map[string]any)["provider"].(map[string]any)[keyPrometheus].(map[string]any)
+		if prom["address"] != DefaultPrometheusURL {
+			t.Fatalf("unexpected prometheus address: %v", prom["address"])
+		}
+		q := prom["query"].(string)
+		if !strings.Contains(q, `namespace="`+wantNS+`"`) || !strings.Contains(q, `job="`+wantJob+`"`) {
+			t.Fatalf("expected safely escaped namespace and job in PromQL query %q", q)
+		}
+	}
+}
+
+func TestExtractRolloutStatusAndCutover(t *testing.T) {
+	if ExtractRolloutStatus(nil) != nil {
+		t.Fatal("expected nil WorkloadStatus for nil Rollout")
+	}
+
+	// Fixed replicas rollout.
+	ro := unstructuredStub(rolloutGVK(), testNamespace, testAppName)
+	_ = unstructured.SetNestedField(ro.Object, int64(3), "spec", "replicas")
+	_ = unstructured.SetNestedField(ro.Object, int64(3), "status", "replicas")
+	_ = unstructured.SetNestedField(ro.Object, int64(2), "status", "availableReplicas")
+	_ = unstructured.SetNestedField(ro.Object, int64(2), "status", "readyReplicas")
+	_ = unstructured.SetNestedField(ro.Object, int64(1), "status", "updatedReplicas")
+	ws := ExtractRolloutStatus(ro)
+	if ws.DesiredReplicas != 3 || ws.AvailableReplicas != 2 || ws.ReadyReplicas != 2 || ws.UpdatedReplicas != 1 {
+		t.Fatalf("unexpected extracted Rollout status: %+v", ws)
+	}
+
+	// HPA rollout omits spec.replicas and falls back to status.replicas.
+	delete(ro.Object["spec"].(map[string]any), "replicas")
+	_ = unstructured.SetNestedField(ro.Object, int64(3), "status", "availableReplicas")
+	wsHPA := ExtractRolloutStatus(ro)
+	if wsHPA.DesiredReplicas != 3 || wsHPA.AvailableReplicas != 3 {
+		t.Fatalf("unexpected HPA Rollout status: %+v", wsHPA)
+	}
+
+	app := baseApp()
+	app.Spec.Rollout = &platformv1alpha1.RolloutSpec{Strategy: platformv1alpha1.RolloutStrategyCanary}
+	eff := ApplyDefaults(app.Spec)
+	st := BuildStatusFromWorkload(app, eff, wsHPA, nil, nil, "")
+	if st.Phase != platformv1alpha1.PhaseReady || st.DesiredReplicas != 3 || st.AvailableReplicas != 3 {
+		t.Fatalf("unexpected status from Rollout workload: %+v", st)
+	}
+
+	// Safe cutover: Deployment -> Rollout keeps old Deployment until Rollout has >= 1 available replica.
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = networkingv1.AddToScheme(scheme)
+	_ = platformv1alpha1.AddToScheme(scheme)
+
+	oldDep := BuildDeployment(app, eff)
+	canarySvc := BuildCanaryService(app, eff)
+	at := &unstructured.Unstructured{}
+	at.SetGroupVersionKind(analysisTemplateGVK())
+	at.SetNamespace(app.Namespace)
+	at.SetName(analysisTemplateName(app.Name))
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(oldDep, ro, canarySvc, at).Build()
+	r := &AppReconciler{Client: c, Scheme: scheme}
+
+	requeue, err := r.pruneLegacyWorkload(context.Background(), app, eff, &WorkloadStatus{DesiredReplicas: 2, AvailableReplicas: 0})
+	if err != nil || requeue != cutoverRequeueAfter {
+		t.Fatalf("expected cutover requeue while Rollout unavailable, got requeue=%v err=%v", requeue, err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(oldDep), &appsv1.Deployment{}); err != nil {
+		t.Fatalf("expected old Deployment preserved during cutover, got err=%v", err)
+	}
+
+	requeue, err = r.pruneLegacyWorkload(context.Background(), app, eff, &WorkloadStatus{DesiredReplicas: 2, AvailableReplicas: 1})
+	if err != nil || requeue != 0 {
+		t.Fatalf("expected old Deployment pruned once Rollout available, got requeue=%v err=%v", requeue, err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(oldDep), &appsv1.Deployment{}); err == nil {
+		t.Fatal("expected old Deployment deleted after Rollout became available")
+	}
+
+	// Safe cutover: Rollout -> Deployment keeps old Rollout until Deployment has >= 1 available replica.
+	depApp := baseApp()
+	depEff := ApplyDefaults(depApp.Spec)
+	requeue, err = r.pruneLegacyWorkload(context.Background(), depApp, depEff, &WorkloadStatus{DesiredReplicas: 1, AvailableReplicas: 0})
+	if err != nil || requeue != cutoverRequeueAfter {
+		t.Fatalf("expected cutover requeue while Deployment unavailable, got requeue=%v err=%v", requeue, err)
+	}
+	checkRo := unstructuredStub(rolloutGVK(), depApp.Namespace, depApp.Name)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(checkRo), checkRo); err != nil {
+		t.Fatalf("expected old Rollout preserved during cutover, got err=%v", err)
+	}
+
+	requeue, err = r.pruneLegacyWorkload(context.Background(), depApp, depEff, &WorkloadStatus{DesiredReplicas: 1, AvailableReplicas: 1})
+	if err != nil || requeue != 0 {
+		t.Fatalf("expected old Rollout pruned once Deployment available, got requeue=%v err=%v", requeue, err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(checkRo), checkRo); err == nil {
+		t.Fatal("expected old Rollout deleted after Deployment became available")
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(canarySvc), &corev1.Service{}); err == nil {
+		t.Fatal("expected canary Service deleted after cutover back to Deployment")
+	}
+	checkAT := unstructuredStub(analysisTemplateGVK(), depApp.Namespace, analysisTemplateName(depApp.Name))
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(checkAT), checkAT); err == nil {
+		t.Fatal("expected AnalysisTemplate deleted after cutover back to Deployment")
+	}
+}

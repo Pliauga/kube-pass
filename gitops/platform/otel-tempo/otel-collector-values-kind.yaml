@@ -48,17 +48,25 @@ config:
       check_interval: 1s
       limit_mib: 128
       spike_limit_mib: 32
-    batch:
-      send_batch_size: 256
-      timeout: 2s
+    batch: null
   exporters:
-    otlp/tempo:
+    debug: null
+    otlp_grpc/tempo:
       endpoint: tempo.observability.svc.cluster.local:4317
       tls:
         insecure: true
+      sending_queue:
+        enabled: true
+        sizer: items
+        queue_size: 2048
+        batch:
+          flush_timeout: 2s
+          min_size: 256
   service:
     pipelines:
+      logs: null
+      metrics: null
       traces:
         receivers: [otlp]
-        processors: [memory_limiter, batch]
-        exporters: [otlp/tempo]
+        processors: [memory_limiter]
+        exporters: [otlp_grpc/tempo]

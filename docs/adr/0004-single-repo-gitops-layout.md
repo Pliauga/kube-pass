@@ -1,6 +1,6 @@
 # ADR-0004: Single Monorepo with `gitops/` vs Separate GitOps Repo
 
-- **Status:** Proposed
+- **Status:** Proposed (Superseded-by: [ADR-0011](./0011-split-gitops-repo.md) once human cutover completes)
 - **Date:** 2026-12-21
 - **Resolves:** Brief §5.1, §8, §11 Q3 (single repo vs separate GitOps repo)
 

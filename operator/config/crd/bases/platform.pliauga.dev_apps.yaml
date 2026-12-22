@@ -404,6 +404,75 @@ spec:
                       More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                     type: object
                 type: object
+              rollout:
+                description: Rollout configures optional Argo Rollouts progressive
+                  canary delivery.
+                properties:
+                  analysis:
+                    description: Analysis configures optional Prometheus SLO analysis
+                      for canary rollback.
+                    properties:
+                      enabled:
+                        default: false
+                        description: Enabled toggles AnalysisTemplate creation and
+                          attachment to the canary Rollout.
+                        type: boolean
+                      maxErrorRate:
+                        description: MaxErrorRate is the maximum allowed 5xx error
+                          ratio (decimal in [0, 1], e.g. "0.05").
+                        pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
+                        type: string
+                      maxP95LatencyMs:
+                        description: MaxP95LatencyMs is the maximum allowed p95 HTTP
+                          request latency in milliseconds.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
+                  steps:
+                    description: Steps defines ordered canary steps; platform supplies
+                      defaults when strategy is "canary" and steps are empty.
+                    items:
+                      description: CanaryStep defines a single progressive delivery
+                        step for a canary Rollout.
+                      properties:
+                        pause:
+                          description: Pause halts the rollout for the given duration
+                            (or indefinitely if duration is empty).
+                          properties:
+                            duration:
+                              description: |-
+                                Duration is how long to pause before continuing (e.g. "30s", "5m").
+                                Omit to pause indefinitely until manually promoted.
+                              pattern: ^([1-9][0-9]*[smh])$
+                              type: string
+                          type: object
+                        setWeight:
+                          description: SetWeight sets the percentage of canary traffic/replicas
+                            (1-100).
+                          format: int32
+                          maximum: 100
+                          minimum: 1
+                          type: integer
+                      type: object
+                      x-kubernetes-validations:
+                      - message: each canary step must specify exactly one of setWeight
+                          or pause
+                        rule: has(self.setWeight) != has(self.pause)
+                    type: array
+                  strategy:
+                    default: deployment
+                    description: Strategy selects standard Deployment ("deployment")
+                      or Argo Rollouts canary ("canary").
+                    enum:
+                    - deployment
+                    - canary
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: rollout.strategy must be deployment or canary
+                  rule: '!has(self.strategy) || self.strategy in [''deployment'',
+                    ''canary'']'
               serviceAccountName:
                 description: ServiceAccountName sets the Pod serviceAccountName; empty
                   uses default with automountServiceAccountToken=false.

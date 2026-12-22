@@ -1,0 +1,115 @@
+# Template for Pliauga/kube-paas: reusable workflow (or drop-in job) bumping
+# apps/overlays/dev/kustomization.yaml in Pliauga/kube-paas-gitops by @sha256: digest
+# using a scoped GitHub App token (GITOPS_APP_ID / GITOPS_APP_PRIVATE_KEY).
+#
+# Usage from .github/workflows/ci.yml (after build-sign-push):
+#   bump-dev-gitops:
+#     needs: build-sign-push
+#     uses: ./.github/workflows/ci-bump-dev.yml
+#     with:
+#       image_tag: ${{ needs.build-sign-push.outputs.image_tag }}
+#       sample_app_digest: ${{ needs.build-sign-push.outputs.sample_app_digest }}
+#     secrets:
+#       GITOPS_APP_ID: ${{ secrets.GITOPS_APP_ID }}
+#       GITOPS_APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+name: Bump Dev Overlay in kube-paas-gitops
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        description: "Immutable image tag (e.g. sha-abcdef1)"
+        required: true
+        type: string
+      sample_app_digest:
+        description: "OCI manifest digest (sha256:...)"
+        required: true
+        type: string
+    secrets:
+      GITOPS_APP_ID:
+        required: true
+      GITOPS_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GITOPS_REPO: Pliauga/kube-paas-gitops
+  SAMPLE_APP_IMAGE: ghcr.io/pliauga/sample-app
+
+jobs:
+  bump-dev:
+    name: Open dev digest bump PR in kube-paas-gitops
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint scoped GitHub App token for kube-paas-gitops only
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.GITOPS_APP_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          owner: Pliauga
+          repositories: kube-paas-gitops
+
+      - name: Checkout kube-paas-gitops
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ steps.gitops-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Pin dev overlay kustomization.yaml by @sha256 digest
+        env:
+          NEW_TAG: ${{ inputs.image_tag }}
+          NEW_DIGEST: ${{ inputs.sample_app_digest }}
+        run: |
+          python3 - <<'PY'
+          import os, re, yaml
+
+          path = "apps/overlays/dev/kustomization.yaml"
+          tag = os.environ["NEW_TAG"]
+          digest = os.environ["NEW_DIGEST"]
+          image = "ghcr.io/pliauga/sample-app"
+
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              raise SystemExit(f"invalid digest format: {digest!r}")
+
+          with open(path, encoding="utf-8") as f:
+              data = yaml.safe_load(f)
+
+          # NOTE: Kustomize's default `images:` transformer only rewrites built-in
+          # workload kinds. Ensure apps/overlays/dev/ includes a Kustomize
+          # `configurations:` mapping for App.spec.image (or also patch
+          # apps/overlays/dev/patch-app.yaml to f"{image}@{digest}").
+          entry = {
+              "name": image,
+              "newName": image,
+              "newTag": tag,
+              "digest": digest,
+          }
+          images = [
+              i for i in data.get("images", [])
+              if i.get("name") != image
+          ]
+          images.append(entry)
+          data["images"] = images
+
+          with open(path, "w", encoding="utf-8") as f:
+              yaml.safe_dump(data, f, sort_keys=False)
+          PY
+
+      - name: Open PR bumping dev overlay
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ steps.gitops-token.outputs.token }}
+          branch: "ci/bump-dev-${{ inputs.image_tag }}"
+          title: "chore(dev): bump sample-app to ${{ inputs.image_tag }}"
+          commit-message: "chore(dev): bump sample-app to ${{ inputs.image_tag }} (${{ inputs.sample_app_digest }})"
+          body: |
+            Automated update of `apps/overlays/dev/kustomization.yaml` in `${{ env.GITOPS_REPO }}`.
+
+            - Image: `${{ env.SAMPLE_APP_IMAGE }}:${{ inputs.image_tag }}@${{ inputs.sample_app_digest }}`
+            - Signed keyless with cosign and attested with SPDX SBOM via Syft.
+            - Argo CD auto-syncs `apps-dev` once merged to `main`.
+          delete-branch: true

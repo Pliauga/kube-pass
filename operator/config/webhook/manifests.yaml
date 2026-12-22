@@ -1,0 +1,42 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: kube-paas-validating-webhook-configuration
+  annotations:
+    cert-manager.io/inject-ca-from: operator-system/kube-paas-webhook-serving-cert
+webhooks:
+  - name: vapp-v1alpha1.platform.pliauga.dev
+    admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: operator-webhook-service
+        namespace: operator-system
+        path: /validate-platform-pliauga-dev-v1alpha1-app
+        port: 443
+    failurePolicy: Fail
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - kube-system
+            - cert-manager
+            - operator-system
+            - kyverno
+            - argocd
+            - monitoring
+            - observability
+            - envoy-gateway-system
+    rules:
+      - apiGroups:
+          - platform.pliauga.dev
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - apps
+    sideEffects: None
+    timeoutSeconds: 10

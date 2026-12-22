@@ -18,6 +18,7 @@ package controller
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,6 +73,12 @@ const (
 	DefaultLivenessPath = "/healthz"
 	// DefaultCostTier is the default allocation tier label.
 	DefaultCostTier = "standard"
+	// DefaultPrometheusURL is the cluster-local Prometheus query endpoint used by AnalysisTemplates.
+	DefaultPrometheusURL = "http://kube-prometheus-stack-prometheus.monitoring.svc:9090"
+	// DefaultCanaryMaxErrorRate is the default maximum 5xx error ratio before canary rollback.
+	DefaultCanaryMaxErrorRate = "0.05"
+	// DefaultCanaryMaxP95LatencyMs is the default maximum p95 latency in milliseconds before canary rollback.
+	DefaultCanaryMaxP95LatencyMs int32 = 300
 )
 
 // EffectiveAppSpec holds resolved, immutable defaults computed from AppSpec
@@ -96,6 +103,11 @@ type EffectiveAppSpec struct {
 	ServiceAccountName     string
 	CostTier               string
 	EffectiveMinReplicaNum int32
+	RolloutStrategy        string
+	CanarySteps            []platformv1alpha1.CanaryStep
+	AnalysisEnabled        bool
+	AnalysisMaxErrorRate   string
+	AnalysisMaxP95Latency  int32
 }
 
 // ValidationError marks a deterministic user-spec error that should not be retried with backoff.
@@ -125,6 +137,7 @@ func ApplyDefaults(spec platformv1alpha1.AppSpec) EffectiveAppSpec {
 		LivenessPath:       DefaultLivenessPath,
 		ServiceAccountName: spec.ServiceAccountName,
 		CostTier:           spec.CostTier,
+		RolloutStrategy:    platformv1alpha1.RolloutStrategyDeployment,
 	}
 
 	if eff.CostTier == "" {
@@ -209,7 +222,48 @@ func ApplyDefaults(spec platformv1alpha1.AppSpec) EffectiveAppSpec {
 		}
 	}
 
+	applyRolloutDefaults(spec, &eff)
+
 	return eff
+}
+
+func applyRolloutDefaults(spec platformv1alpha1.AppSpec, eff *EffectiveAppSpec) {
+	if spec.Rollout == nil {
+		return
+	}
+	if spec.Rollout.Strategy != "" {
+		eff.RolloutStrategy = spec.Rollout.Strategy
+	}
+	if eff.RolloutStrategy != platformv1alpha1.RolloutStrategyCanary {
+		return
+	}
+	if len(spec.Rollout.Steps) > 0 {
+		eff.CanarySteps = make([]platformv1alpha1.CanaryStep, len(spec.Rollout.Steps))
+		for i := range spec.Rollout.Steps {
+			eff.CanarySteps[i] = *spec.Rollout.Steps[i].DeepCopy()
+		}
+	} else {
+		w20 := int32(20)
+		w50 := int32(50)
+		eff.CanarySteps = []platformv1alpha1.CanaryStep{
+			{SetWeight: &w20},
+			{Pause: &platformv1alpha1.RolloutPause{Duration: DefaultMetricsInterval}},
+			{SetWeight: &w50},
+			{Pause: &platformv1alpha1.RolloutPause{Duration: DefaultMetricsInterval}},
+		}
+	}
+	if spec.Rollout.Analysis != nil && spec.Rollout.Analysis.Enabled != nil && *spec.Rollout.Analysis.Enabled {
+		eff.AnalysisEnabled = true
+		eff.AnalysisMaxErrorRate = spec.Rollout.Analysis.MaxErrorRate
+		if eff.AnalysisMaxErrorRate == "" {
+			eff.AnalysisMaxErrorRate = DefaultCanaryMaxErrorRate
+		}
+		if spec.Rollout.Analysis.MaxP95LatencyMs != nil {
+			eff.AnalysisMaxP95Latency = *spec.Rollout.Analysis.MaxP95LatencyMs
+		} else {
+			eff.AnalysisMaxP95Latency = DefaultCanaryMaxP95LatencyMs
+		}
+	}
 }
 
 // ValidateSpec checks invariants that are awkward to express in CRD CEL rules
@@ -271,6 +325,49 @@ func ValidateEffectiveSpec(eff EffectiveAppSpec) error {
 	if reqMem, hasReq := eff.Resources.Requests[corev1.ResourceMemory]; hasReq {
 		if limMem, hasLim := eff.Resources.Limits[corev1.ResourceMemory]; hasLim && reqMem.Cmp(limMem) > 0 {
 			return &ValidationError{Message: fmt.Sprintf("resources.requests.memory (%s) exceeds limits.memory (%s)", reqMem.String(), limMem.String())}
+		}
+	}
+
+	if err := validateRolloutSpec(eff); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func validateRolloutSpec(eff EffectiveAppSpec) error {
+	switch eff.RolloutStrategy {
+	case "", platformv1alpha1.RolloutStrategyDeployment:
+		return nil
+	case platformv1alpha1.RolloutStrategyCanary:
+	default:
+		return &ValidationError{Message: fmt.Sprintf("unsupported rollout.strategy %q", eff.RolloutStrategy)}
+	}
+
+	for i, step := range eff.CanarySteps {
+		hasWeight := step.SetWeight != nil
+		hasPause := step.Pause != nil
+		if hasWeight == hasPause {
+			return &ValidationError{Message: fmt.Sprintf("rollout.steps[%d] must specify exactly one of setWeight or pause", i)}
+		}
+		if hasWeight && (*step.SetWeight < 1 || *step.SetWeight > 100) {
+			return &ValidationError{Message: fmt.Sprintf("rollout.steps[%d].setWeight (%d) must be between 1 and 100", i, *step.SetWeight)}
+		}
+		if hasPause && step.Pause.Duration != "" {
+			dur, err := time.ParseDuration(step.Pause.Duration)
+			if err != nil || dur <= 0 {
+				return &ValidationError{Message: fmt.Sprintf("invalid rollout.steps[%d].pause.duration %q", i, step.Pause.Duration)}
+			}
+		}
+	}
+
+	if eff.AnalysisEnabled {
+		rate, err := strconv.ParseFloat(eff.AnalysisMaxErrorRate, 64)
+		if err != nil || rate < 0 || rate > 1 {
+			return &ValidationError{Message: fmt.Sprintf("rollout.analysis.maxErrorRate (%q) must be a decimal between 0 and 1", eff.AnalysisMaxErrorRate)}
+		}
+		if eff.AnalysisMaxP95Latency < 1 {
+			return &ValidationError{Message: fmt.Sprintf("rollout.analysis.maxP95LatencyMs (%d) must be at least 1", eff.AnalysisMaxP95Latency)}
 		}
 	}
 

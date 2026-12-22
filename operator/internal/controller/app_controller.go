@@ -60,6 +60,7 @@ const (
 	resultNotFound   = "not_found"
 
 	missingCRDRequeueAfter   = 30 * time.Second
+	cutoverRequeueAfter      = 10 * time.Second
 	policyReportRequeueAfter = 2 * time.Minute
 )
 
@@ -83,6 +84,8 @@ type AppReconciler struct {
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=argoproj.io,resources=rollouts,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=argoproj.io,resources=analysistemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=wgpolicyk8s.io,resources=policyreports,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
@@ -150,8 +153,19 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	dep := BuildDeployment(&app, eff)
-	managed, res, err := r.reconcileChildren(ctx, &app, eff, dep)
+	var workloadObj client.Object
+	if isCanary(eff) {
+		ro, buildErr := BuildRollout(&app, eff)
+		if buildErr != nil {
+			resultLabel = resultError
+			return ctrl.Result{}, buildErr
+		}
+		workloadObj = ro
+	} else {
+		workloadObj = BuildDeployment(&app, eff)
+	}
+
+	managed, res, err := r.reconcileChildren(ctx, &app, eff, workloadObj)
 	if res.RequeueAfter > 0 {
 		resultLabel = resultMissingCRD
 		return res, nil
@@ -161,19 +175,35 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	var liveDep appsv1.Deployment
-	if err := r.Get(ctx, types.NamespacedName{Name: dep.Name, Namespace: dep.Namespace}, &liveDep); err != nil {
+	ws, err := r.readWorkloadStatus(ctx, &app, eff)
+	if err != nil {
 		resultLabel = resultError
 		return ctrl.Result{}, err
 	}
 
-	nextStatus := BuildStatus(&app, eff, &liveDep, managed, nil, "")
+	cutoverRequeue, err := r.pruneLegacyWorkload(ctx, &app, eff, ws)
+	if err != nil {
+		resultLabel = resultError
+		r.emitEvent(&app, corev1.EventTypeWarning, reasonReconcileError, "Prune", err.Error())
+		if statusErr := r.patchStatus(ctx, &app, BuildStatusFromWorkload(&app, eff, ws, managed, err, reasonReconcileError)); statusErr != nil {
+			log.Error(statusErr, "failed to patch App status after workload cutover prune error")
+		}
+		RecordAppStatus(&app, eff, false)
+		return ctrl.Result{}, err
+	}
+
+	nextStatus := BuildStatusFromWorkload(&app, eff, ws, managed, nil, "")
 	var requeueAfter time.Duration
+	if cutoverRequeue > 0 {
+		requeueAfter = cutoverRequeue
+	}
 	if r.WatchPolicyReports {
 		ps, pCond := CheckPolicyReports(ctx, r.Client, &app)
 		ApplyPolicyStatus(&nextStatus, app.Generation, ps, pCond)
 		if pCond.Status == metav1.ConditionUnknown && pCond.Reason == reasonPolicyReportError {
-			requeueAfter = policyReportRequeueAfter
+			if requeueAfter == 0 || policyReportRequeueAfter < requeueAfter {
+				requeueAfter = policyReportRequeueAfter
+			}
 		}
 	}
 
@@ -191,18 +221,116 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
+func (r *AppReconciler) readWorkloadStatus(
+	ctx context.Context,
+	app *platformv1alpha1.App,
+	eff EffectiveAppSpec,
+) (*WorkloadStatus, error) {
+	key := types.NamespacedName{Name: app.Name, Namespace: app.Namespace}
+	if isCanary(eff) {
+		liveRollout := unstructuredStub(rolloutGVK(), app.Namespace, app.Name)
+		if err := r.Get(ctx, key, liveRollout); err != nil {
+			return nil, err
+		}
+		return ExtractRolloutStatus(liveRollout), nil
+	}
+
+	var liveDep appsv1.Deployment
+	if err := r.Get(ctx, key, &liveDep); err != nil {
+		return nil, err
+	}
+	desired := liveDep.Status.Replicas
+	if liveDep.Spec.Replicas != nil {
+		desired = *liveDep.Spec.Replicas
+	}
+	return &WorkloadStatus{
+		DesiredReplicas:   desired,
+		AvailableReplicas: liveDep.Status.AvailableReplicas,
+		ReadyReplicas:     liveDep.Status.ReadyReplicas,
+		UpdatedReplicas:   liveDep.Status.UpdatedReplicas,
+	}, nil
+}
+
+// pruneLegacyWorkload enforces safe zero-downtime cutover between Deployment and Rollout:
+// the previous workload kind is deleted only after the new workload reports availableReplicas >= 1
+// (or when intentionally scaled to 0).
+func (r *AppReconciler) pruneLegacyWorkload(
+	ctx context.Context,
+	app *platformv1alpha1.App,
+	eff EffectiveAppSpec,
+	ws *WorkloadStatus,
+) (time.Duration, error) {
+	readyForCutover := ws != nil && (ws.AvailableReplicas >= 1 || (eff.Replicas != nil && *eff.Replicas == 0))
+	key := types.NamespacedName{Name: app.Name, Namespace: app.Namespace}
+
+	if isCanary(eff) {
+		var oldDep appsv1.Deployment
+		if err := r.Get(ctx, key, &oldDep); err != nil {
+			if apierrors.IsNotFound(err) {
+				return 0, nil
+			}
+			return 0, err
+		}
+		if !readyForCutover {
+			return cutoverRequeueAfter, nil
+		}
+		return 0, r.deleteIfExists(ctx, &oldDep)
+	}
+
+	oldRollout := unstructuredStub(rolloutGVK(), app.Namespace, app.Name)
+	err := r.Get(ctx, key, oldRollout)
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return 0, r.pruneCanaryExtras(ctx, app)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !readyForCutover {
+		return cutoverRequeueAfter, nil
+	}
+	if delErr := r.deleteIfExists(ctx, oldRollout); delErr != nil {
+		return 0, delErr
+	}
+	return 0, r.pruneCanaryExtras(ctx, app)
+}
+
+func (r *AppReconciler) pruneCanaryExtras(ctx context.Context, app *platformv1alpha1.App) error {
+	if err := r.deleteIfExists(ctx, unstructuredStub(analysisTemplateGVK(), app.Namespace, analysisTemplateName(app.Name))); err != nil {
+		return err
+	}
+	return r.deleteIfExists(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: canaryServiceName(app.Name), Namespace: app.Namespace},
+	})
+}
+
 func (r *AppReconciler) reconcileChildren(
 	ctx context.Context,
 	app *platformv1alpha1.App,
 	eff EffectiveAppSpec,
-	dep *appsv1.Deployment,
+	workload client.Object,
 ) ([]platformv1alpha1.ManagedResource, ctrl.Result, error) {
-	desired := []client.Object{
-		dep,
-		BuildService(app, eff),
-		BuildNetworkPolicy(app, eff),
-	}
+	desired := make([]client.Object, 0, 9)
 	var toPrune []client.Object
+
+	if isCanary(eff) {
+		if eff.AnalysisEnabled {
+			desired = append(desired, BuildAnalysisTemplate(app, eff))
+		} else {
+			toPrune = append(toPrune, unstructuredStub(analysisTemplateGVK(), app.Namespace, analysisTemplateName(app.Name)))
+		}
+		desired = append(desired,
+			workload,
+			BuildService(app, eff),
+			BuildCanaryService(app, eff),
+			BuildNetworkPolicy(app, eff),
+		)
+	} else {
+		desired = append(desired,
+			workload,
+			BuildService(app, eff),
+			BuildNetworkPolicy(app, eff),
+		)
+	}
 
 	if eff.Expose != nil {
 		desired = append(desired, BuildHTTPRoute(app, eff))
@@ -308,6 +436,13 @@ func (r *AppReconciler) handleDeletion(
 	log.Info("deprovisioning App", "owner", eff.Owner, "managedResources", len(app.Status.ManagedResources))
 	RecordDeprovision(app.Namespace)
 	DeleteAppMetrics(app)
+
+	if err := r.deleteIfExists(ctx, unstructuredStub(rolloutGVK(), app.Namespace, app.Name)); err != nil {
+		return err
+	}
+	if err := r.pruneCanaryExtras(ctx, app); err != nil {
+		return err
+	}
 
 	if err := r.patchStatus(ctx, app, BuildStatus(app, eff, nil, app.Status.ManagedResources, nil, "")); err != nil && !apierrors.IsNotFound(err) {
 		return err
