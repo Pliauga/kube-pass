@@ -120,10 +120,34 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: operator/go.mod
+      - name: Write CI kind config (avoid runner-occupied ports 80/443)
+        run: |
+          cat <<'YAML' > /tmp/kind-config-ci.yaml
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          name: kube-paas
+          nodes:
+            - role: control-plane
+              kubeadmConfigPatches:
+                - |
+                  kind: InitConfiguration
+                  nodeRegistration:
+                    kubeletExtraArgs:
+                      node-labels: "ingress-ready=true"
+              extraPortMappings:
+                - containerPort: 30080
+                  hostPort: 8080
+                  protocol: TCP
+                - containerPort: 30443
+                  hostPort: 8443
+                  protocol: TCP
+            - role: worker
+            - role: worker
+          YAML
       - uses: helm/kind-action@v1.12.0
         with:
           cluster_name: kube-paas
-          config: hack/kind-config.yaml
+          config: /tmp/kind-config-ci.yaml
       - name: Install kustomize and helm
         run: |
           if ! command -v kustomize >/dev/null 2>&1; then
@@ -133,6 +157,8 @@ jobs:
             curl -sSfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
           fi
       - name: Bootstrap cluster and run e2e tests
+        env:
+          E2E_URL: "http://127.0.0.1:8080/"
         run: |
           ./hack/scripts/bootstrap.sh
           make test-e2e
