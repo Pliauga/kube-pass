@@ -20,7 +20,7 @@ KUBE_PROM_STACK_VERSION ?= 96.9.1
 TEMPO_VERSION          ?= 3.2.2
 OTEL_COLLECTOR_VERSION ?= 0.185.0
 
-.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 contract-t1 contract-t2 contract-t3 split-gitops-dry-run test-e2e lint test verify-fast verify up down demo
+.PHONY: help contract-0 contract-1 contract-1b contract-2 contract-3 contract-4 contract-5 contract-6 contract-7 contract-t1 contract-t2 contract-t3 test-e2e lint test verify-fast verify up down demo
 
 help:
 	@echo "kube-paas targets:"
@@ -115,11 +115,7 @@ contract-t3:
 	test -s gitops/platform/argo-rollouts/values-gatewayapi-kind.yaml
 	test -s gitops/apps/overlays/canary-demo/kustomization.yaml
 	bash -n hack/scripts/demo_canary.sh
-	bash -n hack/scripts/split_gitops_repo.sh
 	kustomize build gitops/apps/overlays/canary-demo >/tmp/kube-paas-t3.yaml && kubeconform -strict -ignore-missing-schemas -summary /tmp/kube-paas-t3.yaml && rm -f /tmp/kube-paas-t3.yaml
-
-split-gitops-dry-run:
-	./hack/scripts/split_gitops_repo.sh
 
 test-e2e:
 	go -C operator test -count=1 -tags=e2e -run TestAppE2E -v ./test/e2e/...

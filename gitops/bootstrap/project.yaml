@@ -8,7 +8,7 @@ metadata:
 spec:
   description: kube-paas platform infrastructure components
   sourceRepos:
-    - https://github.com/Pliauga/kube-paas.git
+    - https://github.com/Pliauga/kube-pass.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: operator-system
@@ -51,7 +51,7 @@ metadata:
 spec:
   description: kube-paas tenant application environments
   sourceRepos:
-    - https://github.com/Pliauga/kube-paas.git
+    - https://github.com/Pliauga/kube-pass.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: dev

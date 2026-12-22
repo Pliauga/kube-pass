@@ -1,80 +1,125 @@
-# kube-paas
+# kube-pass
 
-> **Status:** Phases 0–6 Complete (verified live on 3-node `kind` cluster) | **License:** Apache-2.0 | **Operator Coverage:** `89.0%` (`internal/controller`) | **Full-Stack RAM:** `5.21 GiB`
+Go operator (kubebuilder) and GitOps platform that provisions apps from a single CRD. Argo CD, Kyverno policy gates, OTel tracing, signed images. Commit-to-prod in under 2 minutes.
 
-A portfolio-grade, laptop-runnable **"platform in a repo"** on Kubernetes built around a **custom Go operator** (`platform.pliauga.dev/v1alpha1`, kind `App`). Declare an application in ~20 lines of YAML; the operator reconciles a hardened Deployment, Service, Envoy Gateway `HTTPRoute`, HPA, NetworkPolicy, `ServiceMonitor`, and `PodDisruptionBudget` — wired into Argo CD GitOps, Kyverno `policies.kyverno.io/v1` policy-as-code, Prometheus/Grafana/Tempo observability, and a signed supply-chain CI pipeline.
+Declare an app in one YAML manifest:
 
-*GitHub owner: `Pliauga` (lowercase `pliauga` used in GHCR `ghcr.io/pliauga/...` and DNS-1123 API group `platform.pliauga.dev`).*
+```yaml
+apiVersion: platform.pliauga.dev/v1alpha1
+kind: App
+metadata:
+  name: hello
+  namespace: dev
+spec:
+  image: ghcr.io/pliauga/sample-app:e2e
+  owner: platform-team
+  port: 8080
+  replicas: 1
+  expose:
+    host: hello.local
+    path: /
+```
 
-## Architecture at a Glance
+The operator watches that `App` resource and reconciles the rest: hardened `Deployment` (or Argo `Rollout`), `Service`, Envoy Gateway `HTTPRoute`, `NetworkPolicy`, `PodDisruptionBudget`, `HPA`, and `ServiceMonitor`. Everything runs locally on a 3-node `kind` cluster (`v1.37.0`).
+
+*Repo: `Pliauga/kube-pass`. Container images: `ghcr.io/pliauga/*`. API group: `platform.pliauga.dev`.*
+
+## How It Fits Together
 
 ```mermaid
 flowchart LR
-    DEV["App CR (YAML)"] --> KYV["Kyverno Admission + Cosign (prod)"]
-    ARGO["Argo CD (App-of-Apps)"] --> DEV
-    KYV --> OP["kube-paas Operator (Go)"]
-    OP --> WORK["Deployment + Service + PDB + HPA + NetworkPolicy"]
-    OP --> EDGE["HTTPRoute (Envoy Gateway)"]
-    OP --> MON["ServiceMonitor (Prometheus)"]
-    EDGE --> WORK
-    WORK --> OTEL["OTel Collector -> Tempo -> Grafana"]
-    MON --> OTEL
+    GIT["Git commit / PR"] --> CI["CI: test, scan, cosign sign, SBOM"]
+    CI --> ARGO["Argo CD (App-of-Apps)"]
+    ARGO --> WH["Optional ValidatingWebhook"]
+    WH --> KYV["Kyverno policy gates + cosign (prod)"]
+    KYV --> OP["Go operator (kubebuilder)"]
+    OP --> APP["Deployment / Rollout, Service, NetworkPolicy, PDB, HPA"]
+    OP --> GW["HTTPRoute (Envoy Gateway)"]
+    APP --> OBS["OTel Collector -> Tempo / Prometheus -> Grafana"]
 ```
 
-See the full architecture specification in [`docs/architecture.md`](./docs/architecture.md) and all 10 ADRs in [`DECISIONS.md`](./DECISIONS.md).
+1. Push to `main`: CI tests, scans, signs images with cosign, attaches an SBOM, and updates `dev` by digest. Argo CD auto-syncs `dev`.
+2. Promote to `prod`: a release tag opens a PR updating `prod` by digest. Kyverno enforces digest-pinned, cosign-signed images in `prod`. Argo CD waits for manual sync.
+3. At runtime: the operator owns child resources via Server-Side Apply and reverts drift. If a workload fails, status reports the real condition (`Progressing` or `Degraded`).
 
-## Key Design Decisions
+## Quickstart
 
-| Concern | Choice | ADR |
-| :--- | :--- | :---: |
-| Application abstraction | Custom Go operator (`kubebuilder` / `controller-runtime`) | [ADR-0001](./docs/adr/0001-custom-operator-vs-helm.md) |
-| GitOps delivery | Argo CD (App-of-Apps, sync waves `-10..30`) | [ADR-0002](./docs/adr/0002-argocd-vs-flux.md) |
-| Traffic / Gateway API | **Envoy Gateway** (Ingress NGINX retired March 2026) | [ADR-0003](./docs/adr/0003-gateway-api-envoy-gateway.md) |
-| Repository layout | Single monorepo with `gitops/` directory | [ADR-0004](./docs/adr/0004-single-repo-gitops-layout.md) |
-| Policy-as-code | Kyverno (6 policies + `kyverno test` + `PolicyReport`) | [ADR-0005](./docs/adr/0005-kyverno-policy-engine.md) |
-| Distributed tracing | **Grafana Tempo** (single binary) + OTel Collector | [ADR-0006](./docs/adr/0006-tempo-tracing-backend.md) |
-| Testing pyramid | Pure unit + `envtest` (`>= 80%` target) + `kind` e2e | [ADR-0007](./docs/adr/0007-testing-strategy.md) |
-| Environment promotion | `dev` auto-sync on `main`; `prod` manual sync + digest PR | [ADR-0008](./docs/adr/0008-dev-prod-promotion-model.md) |
-| Defaulting & validation | **In-controller defaulting + CRD CEL** (webhook optional) | [ADR-0009](./docs/adr/0009-in-controller-defaulting-vs-webhook.md) |
-| Policy status in `App` | Optional read-only `PolicyCompliant` condition | [ADR-0010](./docs/adr/0010-app-status-policy-reports.md) |
-
-**Selected stretch goals (max 2):**
-1. **Cost visibility** (labels + Prometheus gauges + Grafana panel — zero extra cluster RAM)
-2. **Terraform overlay** for EKS/GKE in `terraform/` (optional, zero laptop impact)
-
-## Quickstart (Verified on `kind` v0.33.0 / k8s v1.37.0)
-
-Prerequisites: Docker (8 GB RAM allocated on a 16 GB laptop), `kind`, `kubectl`, `helm`.
+Requires Docker (8 GB RAM allocated), `kind`, `kubectl`, and `helm`.
 
 ```bash
-git clone https://github.com/Pliauga/kube-paas.git
-cd kube-paas
-make up       # create 3-node kind cluster, build/load local images, bootstrap Envoy Gateway + Argo CD + operator + dev App
-make demo     # wait for App/hello Ready=True, verify HTTP 200 on http://hello.local:80/
-make verify   # run Contracts 0..6 (unit, envtest >=80%, kubeconform, kyverno test 28/28, promtool, golangci-lint)
-make test-e2e # live kind e2e test (TestAppE2E)
-make down     # tear down kind cluster
+git clone https://github.com/Pliauga/kube-pass.git
+cd kube-pass
+
+make up        # 3-node kind cluster, Envoy Gateway, Argo CD, operator, dev App
+make demo      # waits for Ready=True, checks HTTP 200 on http://hello.local:80/
+make verify    # runs all unit, envtest, schema, policy, alert, and lint checks
+make test-e2e  # runs live kind e2e test (TestAppE2E)
+make down      # deletes the cluster
 ```
 
-**Measured local footprint:** 3-node full stack (`kind` + Envoy Gateway `1.10.1` + Argo CD `10.20.12` + Kyverno `3.10.0` + `kube-prometheus-stack` `96.9.1` + Tempo `1.24.4` + OTel Collector `0.185.0` + operator + sample-app) = **`5.21 GiB / 7.75 GiB`**. *(Add a recorded demo GIF here once captured on your terminal.)*
+### Optional Profiles
 
-## Documentation & Orchestration Map
+All default to off so base startup stays small and predictable.
 
-| File | Purpose |
+| Flag | Effect | Default |
+| :--- | :--- | :---: |
+| `CNI=cilium` | Installs Cilium `1.20.6` (`kubeProxyReplacement: true`, `routingMode: native`, `envoy.enabled: false`) for real L3/L4 `NetworkPolicy` packet drops | `kindnet` |
+| `WEBHOOKS=true` | Installs `cert-manager v1.22.0` and enables the validating webhook (cross-namespace `expose.host` uniqueness, domain suffix, `secretKeyRef` prefix) | `false` |
+| `ROLLOUTS=true` | Installs Argo Rollouts `2.44.2` for canary delivery with Prometheus `AnalysisTemplate` auto-rollback | `false` |
+| `ROLLOUTS_GW_API=true` | Adds the Gateway API traffic-router plugin overlay (`v0.18.0`, `httproutes` RBAC only) | `false` |
+
+```bash
+CNI=cilium WEBHOOKS=true ROLLOUTS=true make up
+./hack/scripts/verify_netpol_live.sh  # checks live allow and eBPF Policy denied drops
+./hack/scripts/check_trace_e2e.sh     # sends traceparent, verifies span lands in Tempo
+./hack/scripts/demo_canary.sh         # runs healthy promotion and SLO-breach rollback
+```
+
+## Measured Numbers
+
+Tested on macOS Docker Desktop (`7.75 GiB` VM limit, `kindest/node:v1.37.0`):
+
+- Memory: `5.36 GiB` (Cilium, Kyverno, Prometheus, Grafana, Tempo, OTel Collector), `5.43 GiB` (+ webhook), `5.60 GiB` (+ webhook and Argo Rollouts).
+- Test coverage (`-race`): `88.5%` controller, `100.0%` webhook, `80.8%` sample-app.
+- Policies: `35/35` passing in `kyverno test` (6 `policies.kyverno.io/v1` policies).
+- Alerts: `13` SLO recording and alerting rules passing `promtool check rules`.
+- Lint: `0 issues` from `golangci-lint` on both Go modules.
+
+## Stack
+
+| Layer | Choice | Version |
+| :--- | :--- | :--- |
+| Operator | Go, `kubebuilder` / `controller-runtime` | `v0.25.0` |
+| Cluster / CNI | `kind` / `kindnet` (or Cilium) | `v1.37.0` / `1.20.6` |
+| Ingress | Envoy Gateway (`Gateway API`, `externalTrafficPolicy: Cluster`) | `1.10.1` |
+| GitOps | Argo CD (App-of-Apps, split `AppProject`s) | `10.20.12` (`v3.6.6`) |
+| Policy | Kyverno (`ValidatingPolicy`, `ImageValidatingPolicy`, cosign) | `3.10.0` (`v1.20.0`) |
+| Metrics / Dashboards | `kube-prometheus-stack` (Grafana `13.4.0`, 2 dashboards) | `96.9.1` |
+| Tracing | `grafana-community/tempo` + OTel Collector (`otlp_grpc/tempo`) | `3.2.2` / `0.185.0` |
+| Canary (opt-in) | Argo Rollouts | `2.44.2` (`v1.11.0`) |
+| TLS (opt-in) | `cert-manager` | `v1.22.0` |
+
+## Layout
+
+| Path | Contents |
 | :--- | :--- |
-| [`docs/architecture.md`](./docs/architecture.md) | Complete system design: diagrams, CRD schema, controller design, GitOps, threat model, CI/CD, resource budget, risks |
-| [`docs/failure-modes.md`](./docs/failure-modes.md) | Live-drilled failure modes (operator killed, bad image, policy violation) + `kindnet` `NetworkPolicy` & Envoy Gateway caveats |
-| [`docs/runbook.md`](./docs/runbook.md) | Day-2 ops: port-forwards, password retrieval, drift checks, tracing verification, RAM check |
-| [`docs/policy-demos/README.md`](./docs/policy-demos/README.md) | 6 failing manifests + expected Kyverno `policies.kyverno.io/v1` admission denials |
-| [`DECISIONS.md`](./DECISIONS.md) | Index of ADRs 0001–0010 (all `Accepted`) |
-| [`ORCHESTRATOR.md`](./ORCHESTRATOR.md) | Phase state machine P0–P7, timeboxes, parallel disjoint-scope rules, checklist |
-| [`HANDOFF_CONTRACTS.md`](./HANDOFF_CONTRACTS.md) | Exact-path `make contract-N` gates from P0 to P7 |
-| [`EXPERT_PROMPTS.md`](./EXPERT_PROMPTS.md) | `JOB.md`-compliant dispatch envelope and P1–P7 prompts |
-| [`AGENTS.md`](./AGENTS.md) / [`JOB.md`](./JOB.md) | Governance contracts (locked read-only; never edit) |
+| `operator/` | `App` CRD, reconciler, optional validating webhook, unit, `envtest`, and e2e tests |
+| `sample-app/` | Stdlib Go HTTP service with W3C OTLP tracing and Prometheus metrics |
+| `gitops/` | Argo CD bootstrap, platform Helm values, `dev`, `prod`, and `canary-demo` overlays |
+| `policies/` | Kyverno policies and test suite |
+| `observability/` | Grafana dashboards and SLO alerting rules |
+| `terraform/` | Optional offline AWS EKS overlay (`terraform fmt -check` verified) |
+| `hack/scripts/` | Bootstrap, demo, live `NetworkPolicy`, trace e2e, canary demo, coverage check |
 
-## What I'd Do Next (Beyond v0.1.0)
+## Docs
 
-- Split `gitops/` into a separate repo with scoped deploy credentials for multi-team isolation (ADR-0004 revisit trigger).
-- Swap `kindnet` for Cilium or Calico to enforce live L3/L4 `NetworkPolicy` drops in CI (Risk R1).
-- Enable optional validating webhook overlay for cross-namespace `expose.host` uniqueness (ADR-0009 revisit trigger).
-- Add Argo Rollouts progressive canary delivery once deployment cadence warrants automated rollback.
+- [`docs/architecture.md`](./docs/architecture.md): system design, CRD schema, controller flow, threat model, resource budget.
+- [`DECISIONS.md`](./DECISIONS.md): index of ADRs 0001 to 0010 (all accepted).
+- [`docs/failure-modes.md`](./docs/failure-modes.md): live drills (operator kill, bad image, policy denial, Cilium drops, Docker Desktop LinuxKit VXLAN caveat).
+- [`docs/runbook.md`](./docs/runbook.md): port-forwards, credentials, drift checks, tracing checks, memory usage.
+- [`docs/policy-demos/README.md`](./docs/policy-demos/README.md): failing manifests and expected Kyverno denials.
+- [`docs/red-team.md`](./docs/red-team.md) and [`docs/reasoning.md`](./docs/reasoning.md): security review findings and proofs.
+
+## License
+
+Apache-2.0
